@@ -324,11 +324,20 @@ const providerFetch = async (url, options={}) => {
 const razorpayAuth=()=> 'Basic '+Buffer.from((process.env.RAZORPAY_KEY_ID||'')+':'+(process.env.RAZORPAY_KEY_SECRET||'')).toString('base64');
 const stripeAuth=()=> 'Bearer '+(process.env.STRIPE_SECRET_KEY||'');
 const createInvoice = async (client, orgId, subscriptionId, plan, paymentId=null) => {
+ const sellerGstin=process.env.BILLING_SELLER_GSTIN||'',sellerState=sellerGstin.slice(0,2);
+ const {rows:org}=await client.query('SELECT name FROM organizations WHERE id=$1',[orgId]);
+ const {rows:buyer}=await client.query('SELECT * FROM billing_customer_profiles WHERE organization_id=$1',[orgId]);
+ const rate=sellerGstin?Number(process.env.BILLING_GST_RATE_PERCENT||18):0;
+ if(!Number.isFinite(rate)||rate<0||rate>100)throw new Error('Invalid BILLING_GST_RATE_PERCENT');
+ const taxable=Number(plan.amount_minor),tax=Math.round(taxable*rate/100),sameState=!!sellerState&&!!buyer[0]?.state_code&&sellerState===buyer[0].state_code;
+ const cgst=sameState?Math.floor(tax/2):0,sgst=sameState?tax-cgst:0,igst=sameState?0:tax;
+ const details={seller_name:process.env.BILLING_LEGAL_NAME||'MAYPILOT',seller_gstin:sellerGstin,seller_address:process.env.BILLING_SELLER_ADDRESS||'',seller_email:process.env.BILLING_SELLER_EMAIL||'',buyer_name:buyer[0]?.legal_name||org[0]?.name||'Customer',buyer_gstin:buyer[0]?.gstin||'',buyer_address:buyer[0]?.billing_address||'',buyer_state_code:buyer[0]?.state_code||'',buyer_email:buyer[0]?.billing_email||'',place_of_supply:buyer[0]?.state_code||'',description:plan.display_name||'SaaS subscription',gst_rate_percent:rate,cgst_minor:cgst,sgst_minor:sgst,igst_minor:igst};
  const invoiceNo='MP-'+Date.now().toString(36).toUpperCase()+'-'+crypto.randomBytes(3).toString('hex').toUpperCase();
- const {rows}=await client.query(`INSERT INTO invoices(organization_id,subscription_id,invoice_number,currency,subtotal_minor,tax_minor,total_minor,status,issued_at,paid_at)
- VALUES($1,$2,$3,$4,$5,0,$5,$6,now(),CASE WHEN $6='paid' THEN now() ELSE NULL END) RETURNING *`,
- [orgId,subscriptionId,invoiceNo,plan.currency,plan.amount_minor,paymentId?'paid':'issued']);
- return rows[0];
+ const {rows}=await client.query(`INSERT INTO invoices(organization_id,subscription_id,invoice_number,currency,subtotal_minor,tax_minor,total_minor,status,issued_at,paid_at,invoice_details,provider_payment_reference)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,now(),CASE WHEN $8='paid' THEN now() ELSE NULL END,$9,$10)
+ ON CONFLICT(provider_payment_reference) WHERE provider_payment_reference IS NOT NULL DO NOTHING RETURNING *`,
+ [orgId,subscriptionId,invoiceNo,plan.currency,taxable,tax,taxable+tax,paymentId?'paid':'issued',JSON.stringify(details),paymentId]);
+ return rows[0]||null;
 };
 app.get('/api/v1/billing/plans',requireAuth,async(req,res,next)=>{
  try{const {rows}=await query('SELECT id,product,plan_code,display_name,billing_interval,currency,amount_minor,limits_json FROM product_plans WHERE active=true ORDER BY product,amount_minor');ok(res,{plans:rows});}catch(e){next(e);}
@@ -399,8 +408,30 @@ app.post('/api/v1/billing/subscriptions/:id/cancel',requireAuth,async(req,res,ne
 app.get('/api/v1/billing/payments',requireAuth,async(req,res,next)=>{
  try{const {rows}=await query(`SELECT t.id,t.provider,t.provider_payment_id,t.amount_minor,t.currency,t.status,t.created_at FROM payment_transactions t JOIN workspace_members m ON m.user_id=$1 AND m.status='active' JOIN workspaces w ON w.id=m.workspace_id AND w.organization_id=t.organization_id ORDER BY t.created_at DESC LIMIT 100`,[req.user.id]);ok(res,{payments:rows});}catch(e){next(e);}
 });
+app.get('/api/v1/billing/profile',requireAuth,async(req,res,next)=>{
+ try{const {rows}=await query(`SELECT p.* FROM billing_customer_profiles p JOIN workspaces w ON w.organization_id=p.organization_id JOIN workspace_members m ON m.workspace_id=w.id WHERE m.user_id=$1 AND m.status='active' LIMIT 1`,[req.user.id]);ok(res,{profile:rows[0]||null});}catch(e){next(e);}
+});
+app.put('/api/v1/billing/profile',requireAuth,async(req,res,next)=>{
+ try{const {workspaceId,legalName,gstin,billingAddress,stateCode,billingEmail}=req.body||{};const org=await billingOrg(req.user.id,workspaceId);if(!org||!['owner','admin'].includes(org.role))return fail(res,403,'FORBIDDEN','Workspace owner/admin required');
+  if(!String(legalName||'').trim()||!String(billingAddress||'').trim()||!/^\\d{2}$/.test(String(stateCode||'')))return fail(res,400,'VALIDATION_ERROR','Legal name, billing address and 2-digit state code are required');
+  const normalizedGstin=String(gstin||'').trim().toUpperCase()||null;if(normalizedGstin&&!/^\\d{2}[A-Z]{5}\\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(normalizedGstin))return fail(res,400,'VALIDATION_ERROR','GSTIN format is invalid');
+  if(normalizedGstin&&normalizedGstin.slice(0,2)!==String(stateCode))return fail(res,400,'VALIDATION_ERROR','GSTIN state code must match billing state code');
+  const {rows}=await query(`INSERT INTO billing_customer_profiles(organization_id,legal_name,gstin,billing_address,state_code,billing_email) VALUES($1,$2,$3,$4,$5,$6)
+   ON CONFLICT(organization_id) DO UPDATE SET legal_name=EXCLUDED.legal_name,gstin=EXCLUDED.gstin,billing_address=EXCLUDED.billing_address,state_code=EXCLUDED.state_code,billing_email=EXCLUDED.billing_email,updated_at=now() RETURNING *`,
+   [org.organization_id,legalName,normalizedGstin,billingAddress,stateCode,billingEmail||null]);ok(res,{profile:rows[0]});
+ }catch(e){next(e);}
+});
 app.get('/api/v1/billing/invoices',requireAuth,async(req,res,next)=>{
  try{const {rows}=await query(`SELECT i.id,i.invoice_number,i.currency,i.subtotal_minor,i.tax_minor,i.total_minor,i.status,i.issued_at,i.due_at,i.paid_at FROM invoices i JOIN workspace_members m ON m.user_id=$1 AND m.status='active' JOIN workspaces w ON w.id=m.workspace_id AND w.organization_id=i.organization_id ORDER BY i.created_at DESC LIMIT 100`,[req.user.id]);ok(res,{invoices:rows});}catch(e){next(e);}
+});
+});
+app.get('/api/v1/billing/invoices/:id/pdf',requireAuth,async(req,res,next)=>{
+ try{
+  const {rows}=await query(`SELECT i.* FROM invoices i JOIN workspace_members m ON m.user_id=$2 AND m.status='active' JOIN workspaces w ON w.id=m.workspace_id AND w.organization_id=i.organization_id WHERE i.id=$1 LIMIT 1`,[req.params.id,req.user.id]);
+  if(!rows[0])return fail(res,404,'NOT_FOUND','Invoice not found');
+  const {renderInvoicePdf}=await import('./invoice-pdf.js');const pdf=renderInvoicePdf(rows[0]);
+  res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Disposition','attachment; filename="'+rows[0].invoice_number+'.pdf"');res.setHeader('Content-Length',pdf.length);res.send(pdf);
+ }catch(e){next(e);}
 });
 const safeEqualHex=(a,b)=>{try{const x=Buffer.from(a,'hex'),y=Buffer.from(b,'hex');return x.length===y.length&&crypto.timingSafeEqual(x,y);}catch{return false;}};
 app.post('/api/v1/billing/webhooks/razorpay',async(req,res)=>{
