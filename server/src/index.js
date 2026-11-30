@@ -226,6 +226,37 @@ app.post('/api/v1/social/telegram/connect',requireAuth,async(req,res,next)=>{
   ok(res,{account:rows[0]});
  }catch(e){next(e);}
 });
+
+app.post('/api/v1/social/telegram/:workspaceId/test',requireAuth,async(req,res,next)=>{
+ try{
+  const {rows}=await query(`SELECT sa.id,sa.external_account_id,sc.encrypted_bot_token,wm.role
+   FROM social_accounts sa JOIN social_credentials sc ON sc.social_account_id=sa.id
+   JOIN workspace_members wm ON wm.workspace_id=sa.workspace_id AND wm.user_id=$2 AND wm.status='active'
+   JOIN workspaces w ON w.id=sa.workspace_id AND w.status='active'
+   JOIN organizations o ON o.id=w.organization_id AND o.status='active'
+   WHERE sa.workspace_id=$1 AND sa.platform='telegram' AND sa.status='active'`,[req.params.workspaceId,req.user.id]);
+  if(!rows[0])return fail(res,404,'TELEGRAM_NOT_CONNECTED','Connect a Telegram bot before running the test');
+  if(!['owner','admin'].includes(rows[0].role))return fail(res,403,'FORBIDDEN','Workspace owner/admin required');
+  const {rows:control}=await query("SELECT publishing_enabled FROM platform_controls WHERE platform='telegram'");
+  if(!control[0]?.publishing_enabled)return fail(res,403,'PUBLISHING_DISABLED','Telegram publishing is disabled by MAYPILOT administrator');
+  const token=decryptSecret(rows[0].encrypted_bot_token),chatId=rows[0].external_account_id;
+  const checks=[];
+  const bot=await (await import('./telegram.js')).telegramCall(token,'getMe',{});
+  checks.push({name:'Bot authentication',passed:!!bot.id});
+  const chat=await (await import('./telegram.js')).telegramCall(token,'getChat',{chat_id:chatId});
+  checks.push({name:'Channel/chat access',passed:String(chat.id)===String(chatId)});
+  const member=await (await import('./telegram.js')).telegramCall(token,'getChatMember',{chat_id:chatId,user_id:bot.id});
+  checks.push({name:'Bot channel membership',passed:['administrator','creator'].includes(member.status)});
+  const testMessage=await (await import('./telegram.js')).telegramCall(token,'sendMessage',{chat_id:chatId,text:'MAYPILOT connector verification test — this message will be removed automatically.'});
+  checks.push({name:'Test message publish',passed:!!testMessage.message_id});
+  const deleted=await (await import('./telegram.js')).telegramCall(token,'deleteMessage',{chat_id:chatId,message_id:testMessage.message_id});
+  checks.push({name:'Test message cleanup',passed:deleted===true});
+  const passed=checks.filter(x=>x.passed).length;
+  await query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES($1,'telegram.acceptance_test','social_account',$2,$3)",[req.user.id,rows[0].id,JSON.stringify({passed,total:5,checks})]);
+  ok(res,{passed,total:5,checks,verified:passed===5,notice:'A temporary test post was sent and deleted.'});
+ }catch(e){next(e);}
+});
+
 app.post('/api/v1/content/generate',requireAuth,async(req,res,next)=>{
  try{const {workspaceId,brief,photoFileId}=req.body||{};if(!workspaceId||!brief?.trim())return fail(res,400,'VALIDATION_ERROR','workspaceId and brief required');
   const {rows:w}=await query(`SELECT ws.*,o.id organization_id FROM workspaces ws JOIN organizations o ON o.id=ws.organization_id JOIN workspace_members m ON m.workspace_id=ws.id JOIN organization_entitlements oe ON oe.organization_id=o.id AND oe.product='socialpilot_ai' AND oe.enabled=true WHERE ws.id=$1 AND m.user_id=$2 AND m.status='active' AND o.status='active'`,[workspaceId,req.user.id]);if(!w[0])return fail(res,403,'FORBIDDEN','Workspace access denied');
