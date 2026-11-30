@@ -1,0 +1,69 @@
+# MAYPILOT — SocialPilot AI Telegram-first MVP
+
+This is the working MVP codebase for the approved first build step. It is not a multi-platform publishing demo. The only connector implemented in this MVP is Telegram. The code does not modify the live Help Desk, the public website, or any live database.
+
+## Product architecture
+MAYPILOT is the parent SaaS platform. SocialPilot AI is the first customer-facing product module; Help Desk remains a separate existing application to be multi-tenant integrated in its later phase. The customer-facing SocialPilot AI workspace is not an independent SaaS: customer accounts, product entitlements, platform access and global publishing controls are owned by MAYPILOT Super Admin.
+
+## Included
+- Admin-provisioned email/password login; no public signup
+- One workspace per account in this MVP
+- Brand Kit (services, audience, tone, Hindi/Hinglish/English)
+- Gemini caption generation; each AI call is recorded in `usage_events`
+- Versioned content edits and approval tied to the exact version
+- Calendar scheduling and BullMQ publishing queue
+- Telegram Bot API connection; bot token encrypted at rest
+- Telegram text and photo-by-existing-file_id publishing
+- Pause-all control
+- Platform readiness catalogue that distinguishes planned API integrations from partner-only access and WhatsApp messaging-only use
+- MAYPILOT Super Admin console: customer creation/suspension, product entitlements, platform connection gates, publishing controls, global pause and audit trail
+- Commercial foundations: configurable plan catalogue, subscriptions, payment transactions, invoices and payment-webhook deduplication tables
+- OAuth foundations for future provider-specific account connections; no unapproved provider is falsely marked live
+- Help Desk tenant-link and SSO bridge schema; live PHP Help Desk remains untouched
+- Organization-level tenant isolation and SocialPilot AI entitlement checks on workspace/content routes
+
+## Platform truth / publishing policy
+- Telegram is the only connector implemented in this MVP. It must pass real test-channel acceptance before being described as production-ready.
+- Instagram, Facebook Pages, YouTube, LinkedIn, X, Threads, Pinterest and Google Business Profile are listed as future official-API integrations. Each requires its own OAuth, permissions, quota and/or app review. None is enabled for publishing in this MVP.
+- WhatsApp Business is messaging-only here, not a general feed scheduler.
+- Snapchat, Reddit, ShareChat and Moj require access/approval or partner feasibility confirmation. They are not enabled.
+- There is no simulated publishing route in the application. `published` is written only by the Telegram worker after Telegram returns a successful API response and a message ID. Ambiguous network outcomes are marked `ambiguous` and are not blindly retried.
+
+## Stack
+- Node.js 20+ / Express
+- PostgreSQL 15+
+- Redis 7+ / BullMQ
+- React / Vite
+- Google Gemini API
+- Telegram Bot API
+
+## Local setup (Windows 11 / PowerShell)
+1. Install Node.js 20+, PostgreSQL 15+ and Redis 7+. Docker Desktop can be used for PostgreSQL and Redis.
+2. Copy `server/.env.example` to `server/.env`. Set a long random `SESSION_SECRET`, a base64 32-byte `TOKEN_ENCRYPTION_KEY`, `ADMIN_EMAIL`, a strong `ADMIN_PASSWORD`, and `GEMINI_API_KEY`. Do not paste secrets into chat.
+3. Create an empty PostgreSQL database named `maypilot_socialpilot`.
+4. Run all migrations in order: `server/migrations/001_init.sql`, `server/migrations/002_platform_registry.sql`, then `server/migrations/003_maypilot_super_admin.sql`, then `server/migrations/004_saas_commercial_and_integrations.sql`.
+5. In `server/`, run `npm install`, then `npm run migrate`, then `npm run seed-admin`. (The migration runner applies numbered SQL files in order and records them in `schema_migrations`.) This provisions the configured account as `super_admin`; do not share its password. Start the API with `npm run dev` and the worker in a second terminal with `npm run worker`.
+6. In `client/`, run `npm install` and `npm run dev`. Open the Vite URL shown in the terminal.
+
+## Super Admin controls
+- Super Admin login is seeded by `ADMIN_EMAIL` and `ADMIN_PASSWORD` and is the only role allowed to call `/api/v1/admin/*`.
+- Admin can create customer accounts (no public signup), suspend/reactivate organizations, grant/revoke SocialPilot AI and Help Desk entitlements, control each platform connection gate, set the global publishing pause and inspect append-only administrative audit events.
+- Publishing remains globally paused by default. Telegram customer connection is also disabled by default until Super Admin enables the connection gate.
+- Publishing cannot be enabled until the Telegram connector is explicitly marked verified after the 5/5 acceptance test. Other platform publishing cannot be enabled because those connectors are not implemented in this release.
+- Customer accounts cannot access Super Admin endpoints. Organization suspension and product entitlement revocation block workspace/content access.
+- Help Desk is not rebuilt or changed by this package. Its multi-tenant integration remains a later phase.
+
+## Unified SaaS foundations
+- Migration 004 adds plans, subscriptions, payment transactions, invoices, webhook event deduplication, generic OAuth credential/state storage, Help Desk tenant mapping/SSO bridge, product feature flags and support-access audit.
+- These are database foundations, not completed Razorpay/Stripe OAuth or Help Desk SSO integrations. Those require provider credentials, webhook secrets and staging access.
+- Read `MAYPILOT-ONE-DELIVERY-SCOPE.md` for the consolidated build boundary and external dependencies.
+
+## Verification state
+- Backend JavaScript syntax is checked during packaging.
+- Database migration execution, dependency installation, browser production build and real Telegram test-channel publishing still need to be run in an environment with PostgreSQL, Redis, dependencies and a user-owned Telegram test channel.
+- Photo publishing currently accepts an existing Telegram `file_id`; browser upload is not included.
+- Telegram connection checks that the bot is an administrator with posting permission.
+- BullMQ retries known failures after 1m and 5m (up to 3 total attempts). Network outcomes that may have succeeded remotely are marked ambiguous to avoid duplicate messages.
+
+## Important
+Do not buy hosting or deploy production until the 5/5 end-to-end test and 1-week real-post test pass. Never use the live Help Desk database or its credentials for this project.

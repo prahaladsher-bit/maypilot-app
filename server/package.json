@@ -1,0 +1,31 @@
+{
+  "name": "maypilot-socialpilot-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/index.js",
+    "start": "node scripts/start.js",
+    "start:api": "node src/index.js",
+    "worker": "node src/worker.js",
+    "seed-admin": "node src/seed-admin.js",
+    "migrate": "node scripts/migrate.js"
+  },
+  "dependencies": {
+    "@google/generative-ai": "^0.24.1",
+    "bcrypt": "^5.1.1",
+    "bullmq": "^5.12.12",
+    "connect-redis": "^7.1.1",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "express-rate-limit": "^7.4.0",
+    "express-session": "^1.18.0",
+    "helmet": "^7.1.0",
+    "ioredis": "^5.4.1",
+    "pg": "^8.12.0",
+    "zod": "^3.23.8",
+    "redis": "^4.7.0"
+  },
+  "devDependencies": {}
+}

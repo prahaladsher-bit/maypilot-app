@@ -1,0 +1,274 @@
+import 'dotenv/config';
+import express from 'express';
+import cors from 'cors';
+import session from 'express-session';
+import RedisStore from 'connect-redis';
+import { createClient } from 'redis';
+import crypto from 'node:crypto';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+import bcrypt from 'bcrypt';
+import { query } from './db.js';
+import { requireAuth, requireSuperAdmin, workspaceAccess, verifyPassword } from './auth.js';
+import { encryptSecret, decryptSecret } from './security.js';
+import { verifyTelegram } from './telegram.js';
+import { generateTelegramCaption } from './ai.js';
+import { publishQueue, publishJobOptions } from './queue.js';
+
+if(!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) throw new Error('SESSION_SECRET must be at least 32 characters');
+const redisClient=createClient({url:process.env.REDIS_URL || 'redis://127.0.0.1:6379'});
+redisClient.on('error',err=>console.error('Redis session store error:',err.message));
+// node-redis reconnects automatically (default socket strategy): a brief
+// Redis outage at boot delays listen until Redis is back, and a mid-run drop
+// is recovered without crashing the process. The BullMQ worker runs as a
+// separate process under scripts/start.js, so it can never take the API down.
+await redisClient.connect();
+const app=express();
+// Behind Render's proxy: needed so secure cookies and req.ip work correctly.
+app.set('trust proxy',1);
+// The client is a separate Render static site (cross-origin). Allow it, with
+// credentials, so the session cookie is sent. APP_ORIGIN is a comma-separated
+// list, e.g. https://maypilot-app.onrender.com (later: https://app.maypilot.com).
+const allowedOrigins=(process.env.APP_ORIGIN||'').split(',').map(s=>s.trim()).filter(Boolean);
+if(allowedOrigins.length) app.use(cors({origin:allowedOrigins,credentials:true}));
+app.use(helmet());
+app.use(express.json({limit:'1mb'}));
+app.use(session({name:'maypilot.sid',store:new RedisStore({client:redisClient,prefix:'maypilot:sess:'}),secret:process.env.SESSION_SECRET,resave:false,saveUninitialized:false,cookie:{httpOnly:true,sameSite:process.env.NODE_ENV==='production'?'none':'lax',secure:process.env.NODE_ENV==='production',maxAge:8*60*60*1000}}));
+app.get('/api/v1/auth/csrf',(req,res)=>{req.session.csrfToken ||= crypto.randomBytes(32).toString('hex');ok(res,{csrfToken:req.session.csrfToken});});
+app.use((req,res,next)=>{
+ const safe=['GET','HEAD','OPTIONS'].includes(req.method);
+ const exempt=req.path==='/api/v1/auth/login'||req.path==='/api/v1/auth/csrf';
+ if(safe||exempt)return next();
+ if(!req.session?.csrfToken || req.get('x-csrf-token')!==req.session.csrfToken)return res.status(403).json({ok:false,error:{code:'CSRF_INVALID',message:'Refresh the page and retry'}});
+ next();
+});
+const loginLimiter=rateLimit({windowMs:60000,max:5,standardHeaders:true,legacyHeaders:false});
+const ok=(res,data,status=200)=>res.status(status).json({ok:true,data});
+const fail=(res,status,code,message)=>res.status(status).json({ok:false,error:{code,message}});
+
+app.post('/api/v1/auth/login',loginLimiter,async(req,res,next)=>{
+ try { const {email,password}=req.body||{}; if(!email||!password)return fail(res,400,'VALIDATION_ERROR','Email and password are required');
+  const user=await verifyPassword(email,password); if(!user)return fail(res,401,'UNAUTHORIZED','Invalid credentials');
+  req.session.regenerate(err=>{if(err)return next(err);req.session.userId=user.id;req.session.save(saveErr=>{if(saveErr)return next(saveErr);ok(res,{userId:user.id});});});
+ }catch(e){next(e);}
+});
+app.post('/api/v1/auth/logout',(req,res)=>req.session.destroy(()=>ok(res,{loggedOut:true})));
+app.get('/api/v1/auth/me',requireAuth,async(req,res,next)=>{
+ try {const {rows}=await query(`SELECT w.id,w.name,w.timezone,w.paused,wm.role FROM workspaces w JOIN workspace_members wm ON wm.workspace_id=w.id JOIN organizations o ON o.id=w.organization_id WHERE wm.user_id=$1 AND wm.status='active' AND o.status='active'`,[req.user.id]);ok(res,{user:req.user,workspaces:rows});}catch(e){next(e);}
+});
+// MAYPILOT central administration. These routes are isolated from customer workspace roles.
+app.get('/api/v1/admin/overview',requireAuth,requireSuperAdmin,async(req,res,next)=>{
+ try{
+  const [customers,active,workspaces,queued,failed,usage,settings]=await Promise.all([
+   query("SELECT COUNT(*)::int n FROM organizations"),
+   query("SELECT COUNT(*)::int n FROM organizations WHERE status='active'"),
+   query("SELECT COUNT(*)::int n FROM workspaces"),
+   query("SELECT COUNT(*)::int n FROM publishing_jobs WHERE status IN ('scheduled','queued','publishing')"),
+   query("SELECT COUNT(*)::int n FROM publishing_jobs WHERE status IN ('failed','needs_reauth','ambiguous')"),
+   query("SELECT COUNT(*)::int calls,COALESCE(SUM(cost_inr),0)::numeric(12,4) cost_inr FROM usage_events"),
+   query("SELECT setting_key,setting_value FROM platform_settings")
+  ]);
+  ok(res,{customers:customers.rows[0].n,activeCustomers:active.rows[0].n,workspaces:workspaces.rows[0].n,activePublishingJobs:queued.rows[0].n,attentionJobs:failed.rows[0].n,aiUsage:usage.rows[0],settings:Object.fromEntries(settings.rows.map(x=>[x.setting_key,x.setting_value]))});
+ }catch(e){next(e);}
+});
+app.get('/api/v1/admin/customers',requireAuth,requireSuperAdmin,async(req,res,next)=>{
+ try{const {rows}=await query(`SELECT o.id,o.name,o.status,u.id owner_id,u.email owner_email,u.full_name owner_name,
+  COUNT(DISTINCT w.id)::int workspace_count,
+  COALESCE(jsonb_object_agg(e.product,jsonb_build_object('enabled',e.enabled,'plan',e.plan_code,'limits',e.limits_json)) FILTER(WHERE e.product IS NOT NULL),'{}'::jsonb) entitlements
+  FROM organizations o JOIN users u ON u.id=o.owner_user_id LEFT JOIN workspaces w ON w.organization_id=o.id
+  LEFT JOIN organization_entitlements e ON e.organization_id=o.id GROUP BY o.id,u.id ORDER BY o.name ASC LIMIT 250`);ok(res,{customers:rows});}catch(e){next(e);}
+});
+app.post('/api/v1/admin/customers',requireAuth,requireSuperAdmin,async(req,res,next)=>{
+ try{
+  const {name,email,password,fullName}=req.body||{};
+  if(!String(name||'').trim()||!String(email||'').trim()||String(password||'').length<12)return fail(res,400,'VALIDATION_ERROR','Company, email and a temporary password of at least 12 characters are required');
+  const {pool}=await import('./db.js');const client=await pool.connect();
+  try{await client.query('BEGIN');
+   const hash=await bcrypt.hash(password,12);
+   const u=await client.query("INSERT INTO users(email,password_hash,full_name,platform_role) VALUES(lower($1),$2,$3,'customer') RETURNING id,email,full_name",[email,hash,fullName||name]);
+   const o=await client.query("INSERT INTO organizations(name,owner_user_id) VALUES($1,$2) RETURNING id,name,status",[name,u.rows[0].id]);
+   const w=await client.query("INSERT INTO workspaces(organization_id,name) VALUES($1,$2) RETURNING id,name",[o.rows[0].id,name]);
+   await client.query("INSERT INTO workspace_members(workspace_id,user_id,role) VALUES($1,$2,'owner')",[w.rows[0].id,u.rows[0].id]);
+   await client.query('INSERT INTO brands(workspace_id,name) VALUES($1,$2)',[w.rows[0].id,name]);
+   await client.query("INSERT INTO organization_entitlements(organization_id,product,enabled,plan_code,updated_by) VALUES($1,'socialpilot_ai',true,'starter',$2),($1,'helpdesk',false,NULL,$2)",[o.rows[0].id,req.user.id]);
+   await client.query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES($1,'customer.created','organization',$2,$3)",[req.user.id,o.rows[0].id,JSON.stringify({email:u.rows[0].email})]);
+   await client.query('COMMIT');ok(res,{customer:o.rows[0],owner:u.rows[0],workspace:w.rows[0]},201);
+  }catch(e){await client.query('ROLLBACK');if(e.code==='23505')return fail(res,409,'VALIDATION_ERROR','This email already exists');throw e;}finally{client.release();}
+ }catch(e){next(e);}
+});
+app.patch('/api/v1/admin/customers/:id/status',requireAuth,requireSuperAdmin,async(req,res,next)=>{
+ try{const status=req.body?.status;if(!['active','suspended'].includes(status))return fail(res,400,'VALIDATION_ERROR','Status must be active or suspended');
+  const {rows}=await query('UPDATE organizations SET status=$2,suspended_at=CASE WHEN $2=\'suspended\' THEN now() ELSE NULL END WHERE id=$1 RETURNING id,name,status',[req.params.id,status]);
+  if(!rows[0])return fail(res,404,'NOT_FOUND','Customer not found');
+  await query('INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES($1,$2,\'organization\',$3,$4)',[req.user.id,'customer.'+status,req.params.id,JSON.stringify({status})]);ok(res,{customer:rows[0]});
+ }catch(e){next(e);}
+});
+app.put('/api/v1/admin/customers/:id/entitlements/:product',requireAuth,requireSuperAdmin,async(req,res,next)=>{
+ try{const product=req.params.product;if(!['socialpilot_ai','helpdesk'].includes(product))return fail(res,400,'VALIDATION_ERROR','Unknown product');const {enabled,planCode,limits}=req.body||{};if(typeof enabled!=='boolean')return fail(res,400,'VALIDATION_ERROR','enabled boolean required');
+  const {rows}=await query(`INSERT INTO organization_entitlements(organization_id,product,enabled,plan_code,limits_json,updated_by) VALUES($1,$2,$3,$4,$5,$6)
+   ON CONFLICT(organization_id,product) DO UPDATE SET enabled=EXCLUDED.enabled,plan_code=EXCLUDED.plan_code,limits_json=EXCLUDED.limits_json,updated_by=EXCLUDED.updated_by,updated_at=now() RETURNING *`,[req.params.id,product,enabled,planCode||null,JSON.stringify(limits||{}),req.user.id]);
+  await query('INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES($1,\'entitlement.updated\',\'organization\',$2,$3)',[req.user.id,req.params.id,JSON.stringify({product,enabled,planCode:planCode||null})]);ok(res,{entitlement:rows[0]});
+ }catch(e){next(e);}
+});
+app.get('/api/v1/admin/platform-controls',requireAuth,requireSuperAdmin,async(req,res,next)=>{
+ try{const {rows}=await query(`SELECT r.platform,r.display_name,r.integration_status,r.status_label,r.detail,r.publishing_enabled,c.customer_connect_enabled,c.publishing_enabled AS admin_publishing_enabled,c.admin_note FROM platform_registry r LEFT JOIN platform_controls c USING(platform) ORDER BY r.display_name`);ok(res,{platforms:rows});}catch(e){next(e);}
+});
+app.put('/api/v1/admin/platform-controls/:platform',requireAuth,requireSuperAdmin,async(req,res,next)=>{
+ try{const {customerConnectEnabled=false,publishingEnabled=false,adminNote=null}=req.body||{};
+  const {rows}=await query('SELECT integration_status FROM platform_registry WHERE platform=$1',[req.params.platform]);if(!rows[0])return fail(res,404,'NOT_FOUND','Platform not found');
+  if(publishingEnabled && rows[0].integration_status!=='connector_verified')return fail(res,409,'VALIDATION_ERROR','Publishing cannot be enabled until the connector is implemented and verified');
+  if(publishingEnabled && req.params.platform!=='telegram')return fail(res,409,'VALIDATION_ERROR','This platform connector is not implemented in the current release');
+  const result=await query(`INSERT INTO platform_controls(platform,customer_connect_enabled,publishing_enabled,admin_note,updated_by) VALUES($1,$2,$3,$4,$5)
+   ON CONFLICT(platform) DO UPDATE SET customer_connect_enabled=EXCLUDED.customer_connect_enabled,publishing_enabled=EXCLUDED.publishing_enabled,admin_note=EXCLUDED.admin_note,updated_by=EXCLUDED.updated_by,updated_at=now() RETURNING *`,[req.params.platform,!!customerConnectEnabled,!!publishingEnabled,adminNote,req.user.id]);
+  await query('INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES($1,\'platform.control.updated\',\'platform\',$2,$3)',[req.user.id,req.params.platform,JSON.stringify({customerConnectEnabled:!!customerConnectEnabled,publishingEnabled:!!publishingEnabled})]);ok(res,{control:result.rows[0]});
+ }catch(e){next(e);}
+});
+app.post('/api/v1/admin/platforms/:platform/verify',requireAuth,requireSuperAdmin,async(req,res,next)=>{
+ try{
+  const {testsPassed,testsTotal,testSummary}=req.body||{};
+  if(req.params.platform!=='telegram')return fail(res,409,'VALIDATION_ERROR','Only the current Telegram connector can be verified in this release');
+  if(testsPassed!==5||testsTotal!==5||!String(testSummary||'').trim())return fail(res,400,'VALIDATION_ERROR','Telegram verification requires 5/5 recorded acceptance checks and a test summary');
+  const {rows}=await query("UPDATE platform_registry SET integration_status='connector_verified',status_label='Connector verified · acceptance 5/5',publishing_enabled=false,detail=$1,updated_at=now() WHERE platform='telegram' RETURNING platform,integration_status,status_label,detail",[`Acceptance test recorded by MAYPILOT Super Admin: ${testSummary}`]);
+  await query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES($1,'platform.connector.verified','platform','telegram',$2)",[req.user.id,JSON.stringify({testsPassed,testsTotal,testSummary})]);ok(res,{platform:rows[0],publishingStillDisabled:true});
+ }catch(e){next(e);}
+});
+app.put('/api/v1/admin/settings/global-publishing',requireAuth,requireSuperAdmin,async(req,res,next)=>{
+ try{const paused=req.body?.paused;if(typeof paused!=='boolean')return fail(res,400,'VALIDATION_ERROR','paused boolean required');
+  await query(`INSERT INTO platform_settings(setting_key,setting_value,updated_by) VALUES('global_publishing_paused',$1::jsonb,$2) ON CONFLICT(setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_by=EXCLUDED.updated_by,updated_at=now()`,[JSON.stringify(paused),req.user.id]);
+  await query('INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES($1,$2,\'platform\',\'global\',$3)',[req.user.id,paused?'publishing.global_paused':'publishing.global_resumed',JSON.stringify({paused})]);
+  let requeued=0;if(!paused){const {rows:held}=await query("UPDATE publishing_jobs j SET status='scheduled' FROM calendar_entries c JOIN platform_controls pc ON pc.platform='telegram' AND pc.publishing_enabled=true WHERE j.calendar_entry_id=c.id AND j.status='paused' RETURNING j.id,c.scheduled_at");for(const item of held){const existing=await publishQueue.getJob(item.id);if(existing){const state=await existing.getState();if(state==='active'||['waiting','delayed','paused','waiting-children'].includes(state))continue;await existing.remove();}await publishQueue.add('publish',{jobId:item.id},{...publishJobOptions,delay:Math.max(0,new Date(item.scheduled_at).getTime()-Date.now()),jobId:item.id});requeued++;}}ok(res,{paused,requeued});
+ }catch(e){next(e);}
+});
+app.get('/api/v1/admin/audit',requireAuth,requireSuperAdmin,async(req,res,next)=>{
+ try{const {rows}=await query('SELECT a.id,a.action,a.target_type,a.target_id,a.metadata,a.created_at,u.email actor_email FROM audit_logs a LEFT JOIN users u ON u.id=a.actor ORDER BY a.created_at DESC LIMIT 100');ok(res,{events:rows});}catch(e){next(e);}
+});
+
+app.get('/api/v1/platforms',requireAuth,async(req,res,next)=>{
+ try{
+  const {rows}=await query(`SELECT r.platform,r.display_name,r.integration_status AS status,r.status_label,r.detail,COALESCE(c.customer_connect_enabled,false) AS customer_connect_enabled,COALESCE(c.publishing_enabled,false) AS publishing_enabled
+   FROM platform_registry r LEFT JOIN platform_controls c USING(platform) ORDER BY CASE r.platform WHEN 'telegram' THEN 0 WHEN 'instagram' THEN 1 WHEN 'facebook' THEN 2 WHEN 'youtube' THEN 3 WHEN 'linkedin' THEN 4 WHEN 'x' THEN 5 WHEN 'threads' THEN 6 ELSE 7 END,r.display_name`);
+  ok(res,{platforms:rows});
+ }catch(e){next(e);}
+});
+app.get('/api/v1/workspaces/:id/brand',requireAuth,workspaceAccess,async(req,res,next)=>{
+ try{const {rows}=await query('SELECT * FROM brands WHERE workspace_id=$1',[req.workspace.id]);ok(res,{brand:rows[0]||null});}catch(e){next(e);}
+});
+app.get('/api/v1/social/telegram/:workspaceId',requireAuth,async(req,res,next)=>{
+ try{const {rows}=await query(`SELECT sa.id,sa.display_name,sa.external_account_id,sa.status FROM social_accounts sa JOIN workspaces w ON w.id=sa.workspace_id JOIN organizations o ON o.id=w.organization_id AND o.status='active' JOIN organization_entitlements oe ON oe.organization_id=o.id AND oe.product='socialpilot_ai' AND oe.enabled=true WHERE sa.workspace_id=$1 AND sa.platform='telegram' AND sa.workspace_id IN (SELECT workspace_id FROM workspace_members WHERE user_id=$2 AND status='active')`,[req.params.workspaceId,req.user.id]);ok(res,{account:rows[0]||null});}catch(e){next(e);}
+});
+app.get('/api/v1/content',requireAuth,async(req,res,next)=>{
+ try{const {rows}=await query(`SELECT i.id item_id,i.brief,i.status item_status,i.created_at,v.id variant_id,v.caption,ver.version_no,ver.caption version_caption,a.status approval_status
+ FROM content_items i JOIN workspace_members m ON m.workspace_id=i.workspace_id AND m.user_id=$1 AND m.status='active'
+ JOIN organizations o ON o.id=(SELECT organization_id FROM workspaces WHERE id=i.workspace_id) AND o.status='active'
+ JOIN organization_entitlements oe ON oe.organization_id=o.id AND oe.product='socialpilot_ai' AND oe.enabled=true
+ JOIN content_variants v ON v.content_item_id=i.id
+ JOIN LATERAL (SELECT version_no,caption FROM content_versions WHERE content_variant_id=v.id ORDER BY version_no DESC LIMIT 1) ver ON true
+ LEFT JOIN approvals a ON a.content_variant_id=v.id AND a.version_no=ver.version_no
+ WHERE i.workspace_id=$2 ORDER BY i.created_at DESC LIMIT 50`,[req.user.id,req.query.workspaceId]);ok(res,{items:rows});}catch(e){next(e);}
+});
+app.get('/api/v1/calendar',requireAuth,async(req,res,next)=>{
+ try{const {rows}=await query(`SELECT c.*,v.caption,j.status job_status FROM calendar_entries c JOIN workspace_members m ON m.workspace_id=c.workspace_id AND m.user_id=$1 AND m.status='active' JOIN workspaces w ON w.id=c.workspace_id JOIN organizations o ON o.id=w.organization_id AND o.status='active' JOIN organization_entitlements oe ON oe.organization_id=o.id AND oe.product='socialpilot_ai' AND oe.enabled=true JOIN content_variants v ON v.id=c.content_variant_id LEFT JOIN publishing_jobs j ON j.calendar_entry_id=c.id WHERE c.workspace_id=$2 ORDER BY c.scheduled_at`,[req.user.id,req.query.workspaceId]);ok(res,{entries:rows});}catch(e){next(e);}
+});
+app.post('/api/v1/workspaces',requireAuth,async(req,res,next)=>{
+ try {
+  const name=String(req.body?.name||'').trim(); if(!name)return fail(res,400,'VALIDATION_ERROR','Workspace name required');
+  const existing=await query('SELECT 1 FROM workspace_members WHERE user_id=$1 AND status=\'active\' LIMIT 1',[req.user.id]);if(existing.rows[0])return fail(res,409,'WORKSPACE_EXISTS','MVP allows one workspace per account');
+  const {pool}=await import('./db.js');
+  const client=await pool.connect(); try{
+   await client.query('BEGIN');
+   const u=await client.query('INSERT INTO organizations(name,owner_user_id) VALUES($1,$2) RETURNING id',[name,req.user.id]);
+   const w=await client.query('INSERT INTO workspaces(organization_id,name) VALUES($1,$2) RETURNING *',[u.rows[0].id,name]);
+   await client.query('INSERT INTO workspace_members(workspace_id,user_id,role) VALUES($1,$2,\'owner\')',[w.rows[0].id,req.user.id]);
+   await client.query('INSERT INTO brands(workspace_id,name) VALUES($1,$2)',[w.rows[0].id,name]);
+   await client.query("INSERT INTO organization_entitlements(organization_id,product,enabled,plan_code) VALUES($1,'socialpilot_ai',true,'starter'),($1,'helpdesk',false,NULL) ON CONFLICT(organization_id,product) DO NOTHING",[u.rows[0].id]);
+   await client.query('COMMIT');ok(res,{workspace:w.rows[0]},201);
+  }catch(e){await client.query('ROLLBACK');throw e;} finally {client.release();}
+ }catch(e){next(e);}
+});
+app.put('/api/v1/workspaces/:id/brand',requireAuth,workspaceAccess,async(req,res,next)=>{
+ try{const b=req.body||{};const {rows}=await query(`INSERT INTO brands(workspace_id,name,website,services,voice,audience,language)
+ VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id) DO UPDATE SET name=EXCLUDED.name,website=EXCLUDED.website,services=EXCLUDED.services,voice=EXCLUDED.voice,audience=EXCLUDED.audience,language=EXCLUDED.language,updated_at=now() RETURNING *`,
+ [req.workspace.id,b.name||'',b.website||null,b.services||'',b.voice||'Professional and helpful',b.audience||'',b.language||'Hinglish']);ok(res,{brand:rows[0]});}catch(e){next(e);}
+});
+app.post('/api/v1/workspaces/:id/pause',requireAuth,workspaceAccess,async(req,res,next)=>{
+ try{
+  await query('UPDATE workspaces SET paused=true WHERE id=$1',[req.workspace.id]);
+  const {rows}=await query("SELECT j.id FROM publishing_jobs j JOIN calendar_entries c ON c.id=j.calendar_entry_id WHERE c.workspace_id=$1 AND j.status IN ('scheduled','queued')",[req.workspace.id]);
+  for(const row of rows){
+   const queued=await publishQueue.getJob(row.id);
+   if(queued){const state=await queued.getState();if(['waiting','delayed','paused','waiting-children'].includes(state))await queued.remove();}
+  }
+  await query("UPDATE publishing_jobs j SET status='paused' FROM calendar_entries c WHERE j.calendar_entry_id=c.id AND c.workspace_id=$1 AND j.status IN ('scheduled','queued')",[req.workspace.id]);
+  ok(res,{paused:true,held:rows.length,inFlightMayFinish:true});
+ }catch(e){next(e);}
+});
+app.post('/api/v1/workspaces/:id/resume',requireAuth,workspaceAccess,async(req,res,next)=>{
+ try{
+  await query('UPDATE workspaces SET paused=false WHERE id=$1',[req.workspace.id]);
+  const {rows}=await query("UPDATE publishing_jobs j SET status='scheduled' FROM calendar_entries c WHERE j.calendar_entry_id=c.id AND c.workspace_id=$1 AND j.status='paused' RETURNING j.id,c.scheduled_at",[req.workspace.id]);
+  let requeued=0;
+  for(const job of rows){
+   const existing=await publishQueue.getJob(job.id);
+   if(existing){const state=await existing.getState();if(state==='active'||['waiting','delayed','paused','waiting-children'].includes(state))continue;await existing.remove();}
+   await publishQueue.add('publish',{jobId:job.id},{...publishJobOptions,delay:Math.max(0,new Date(job.scheduled_at).getTime()-Date.now()),jobId:job.id});
+   requeued++;
+  }
+  ok(res,{paused:false,requeued});
+ }catch(e){next(e);}
+});
+app.post('/api/v1/social/telegram/connect',requireAuth,async(req,res,next)=>{
+ try{const {workspaceId,botToken,chatId}=req.body||{};if(!workspaceId||!botToken||!chatId)return fail(res,400,'VALIDATION_ERROR','workspaceId, botToken and chatId required');
+  const {rows:platformAccess}=await query("SELECT customer_connect_enabled FROM platform_controls WHERE platform='telegram'");if(!platformAccess[0]?.customer_connect_enabled)return fail(res,403,'FORBIDDEN','Telegram connection is currently disabled by MAYPILOT administrator');
+  const {rows:access}=await query('SELECT w.id FROM workspaces w JOIN workspace_members m ON m.workspace_id=w.id WHERE w.id=$1 AND m.user_id=$2 AND m.status=\'active\'',[workspaceId,req.user.id]);if(!access[0])return fail(res,403,'FORBIDDEN','Workspace access denied');
+  const verified=await verifyTelegram(botToken,chatId);
+  const {rows}=await query('INSERT INTO social_accounts(workspace_id,platform,external_account_id,display_name) VALUES($1,\'telegram\',$2,$3) ON CONFLICT(workspace_id,platform,external_account_id) DO UPDATE SET display_name=EXCLUDED.display_name,status=\'active\' RETURNING id,display_name,external_account_id',[workspaceId,String(chatId),verified.chat.title||verified.chat.username||String(chatId)]);
+  await query('INSERT INTO social_credentials(social_account_id,encrypted_bot_token) VALUES($1,$2) ON CONFLICT(social_account_id) DO UPDATE SET encrypted_bot_token=EXCLUDED.encrypted_bot_token',[rows[0].id,encryptSecret(botToken)]);
+  ok(res,{account:rows[0]});
+ }catch(e){next(e);}
+});
+app.post('/api/v1/content/generate',requireAuth,async(req,res,next)=>{
+ try{const {workspaceId,brief,photoFileId}=req.body||{};if(!workspaceId||!brief?.trim())return fail(res,400,'VALIDATION_ERROR','workspaceId and brief required');
+  const {rows:w}=await query(`SELECT ws.*,o.id organization_id FROM workspaces ws JOIN organizations o ON o.id=ws.organization_id JOIN workspace_members m ON m.workspace_id=ws.id JOIN organization_entitlements oe ON oe.organization_id=o.id AND oe.product='socialpilot_ai' AND oe.enabled=true WHERE ws.id=$1 AND m.user_id=$2 AND m.status='active' AND o.status='active'`,[workspaceId,req.user.id]);if(!w[0])return fail(res,403,'FORBIDDEN','Workspace access denied');
+  const {rows:b}=await query('SELECT * FROM brands WHERE workspace_id=$1',[workspaceId]);if(!b[0]?.name)return fail(res,400,'VALIDATION_ERROR','Complete Brand Kit first');
+  const generated=await generateTelegramCaption({workspace:w[0],brand:b[0],brief});
+  const item=await query('INSERT INTO content_items(workspace_id,brief,status,created_by) VALUES($1,$2,\'awaiting_approval\',$3) RETURNING id',[workspaceId,brief,req.user.id]);
+  const variant=await query('INSERT INTO content_variants(content_item_id,caption,format,payload_json) VALUES($1,$2,$3,$4) RETURNING id',[item.rows[0].id,generated.caption,photoFileId?'photo':'text',JSON.stringify(photoFileId?{photo_file_id:photoFileId}:{})]);
+  await query('INSERT INTO content_versions(content_variant_id,version_no,caption,edited_by) VALUES($1,1,$2,$3)',[variant.rows[0].id,generated.caption,req.user.id]);
+  ok(res,{contentItemId:item.rows[0].id,variantId:variant.rows[0].id,versionNo:1,caption:generated.caption,model:generated.model},201);
+ }catch(e){next(e);}
+});
+app.post('/api/v1/content/variants/:variantId/versions',requireAuth,async(req,res,next)=>{
+ try{const caption=String(req.body?.caption||'');const {rows:v}=await query(`SELECT v.id,ci.workspace_id FROM content_variants v JOIN content_items ci ON ci.id=v.content_item_id JOIN workspace_members m ON m.workspace_id=ci.workspace_id JOIN workspaces w ON w.id=ci.workspace_id JOIN organizations o ON o.id=w.organization_id AND o.status='active' JOIN organization_entitlements oe ON oe.organization_id=o.id AND oe.product='socialpilot_ai' AND oe.enabled=true WHERE v.id=$1 AND m.user_id=$2 AND m.status='active'`,[req.params.variantId,req.user.id]);if(!v[0])return fail(res,403,'FORBIDDEN','Content access denied');
+  const {rows:last}=await query('SELECT COALESCE(MAX(version_no),0)+1 n FROM content_versions WHERE content_variant_id=$1',[v[0].id]);
+  const {rows}=await query('INSERT INTO content_versions(content_variant_id,version_no,caption,edited_by) VALUES($1,$2,$3,$4) RETURNING *',[v[0].id,last[0].n,caption,req.user.id]);
+  await query("UPDATE content_items SET status='awaiting_approval' WHERE id=(SELECT content_item_id FROM content_variants WHERE id=$1)",[v[0].id]);
+  ok(res,{version:rows[0]},201);
+ }catch(e){next(e);}
+});
+app.post('/api/v1/content/variants/:variantId/approve',requireAuth,async(req,res,next)=>{
+ try{const {versionNo,decision,comment}=req.body||{};if(!versionNo||!['approved','rejected'].includes(decision))return fail(res,400,'VALIDATION_ERROR','versionNo and decision required');
+  const {rows:v}=await query(`SELECT v.id,ci.id item_id,ci.workspace_id FROM content_variants v JOIN content_items ci ON ci.id=v.content_item_id JOIN workspace_members m ON m.workspace_id=ci.workspace_id JOIN workspaces w ON w.id=ci.workspace_id JOIN organizations o ON o.id=w.organization_id AND o.status='active' JOIN organization_entitlements oe ON oe.organization_id=o.id AND oe.product='socialpilot_ai' AND oe.enabled=true WHERE v.id=$1 AND m.user_id=$2 AND m.status='active'`,[req.params.variantId,req.user.id]);if(!v[0])return fail(res,403,'FORBIDDEN','Content access denied');
+  if(decision==='rejected'&&!String(comment||'').trim())return fail(res,400,'VALIDATION_ERROR','Rejection reason is required');
+  const {rows:versionExists}=await query('SELECT 1 FROM content_versions WHERE content_variant_id=$1 AND version_no=$2',[v[0].id,versionNo]);if(!versionExists[0])return fail(res,404,'NOT_FOUND','Content version not found');
+  await query('INSERT INTO approvals(content_variant_id,version_no,approver_id,status,comment) VALUES($1,$2,$3,$4,$5) ON CONFLICT(content_variant_id,version_no) DO UPDATE SET approver_id=EXCLUDED.approver_id,status=EXCLUDED.status,comment=EXCLUDED.comment,decided_at=now()',[v[0].id,versionNo,req.user.id,decision,comment||null]);
+  await query('UPDATE content_items SET status=$2 WHERE id=$1',[v[0].item_id,decision==='approved'?'approved':'rejected']);
+  ok(res,{decision,versionNo});
+ }catch(e){next(e);}
+});
+app.post('/api/v1/calendar/entries',requireAuth,async(req,res,next)=>{
+ try{const {workspaceId,variantId,versionNo,scheduledAt}=req.body||{};if(!workspaceId||!variantId||!versionNo||!scheduledAt)return fail(res,400,'VALIDATION_ERROR','Missing schedule fields');
+  const {rows}=await query(`SELECT v.id FROM content_variants v JOIN content_items i ON i.id=v.content_item_id JOIN workspace_members m ON m.workspace_id=i.workspace_id JOIN workspaces w ON w.id=i.workspace_id JOIN organizations o ON o.id=w.organization_id AND o.status='active' JOIN organization_entitlements oe ON oe.organization_id=o.id AND oe.product='socialpilot_ai' AND oe.enabled=true JOIN approvals a ON a.content_variant_id=v.id AND a.version_no=$3 AND a.status='approved' WHERE v.id=$2 AND i.workspace_id=$1 AND m.user_id=$4 AND m.status='active'`,[workspaceId,variantId,versionNo,req.user.id]);if(!rows[0])return fail(res,403,'FORBIDDEN','Only an approved version in your workspace can be scheduled');
+  const e=await query('INSERT INTO calendar_entries(workspace_id,content_variant_id,version_no,scheduled_at) VALUES($1,$2,$3,$4) RETURNING *',[workspaceId,variantId,versionNo,scheduledAt]);
+  const j=await query('INSERT INTO publishing_jobs(calendar_entry_id) VALUES($1) RETURNING *',[e.rows[0].id]);await publishQueue.add('publish',{jobId:j.rows[0].id},{...publishJobOptions,delay:Math.max(0,new Date(scheduledAt).getTime()-Date.now()),jobId:j.rows[0].id});
+  ok(res,{entry:e.rows[0],job:j.rows[0]},201);
+ }catch(e){next(e);}
+});
+app.get('/api/v1/publishing/jobs',requireAuth,async(req,res,next)=>{
+ try{const {rows}=await query(`SELECT j.*,c.workspace_id,c.scheduled_at,c.status calendar_status,v.caption FROM publishing_jobs j JOIN calendar_entries c ON c.id=j.calendar_entry_id JOIN content_variants v ON v.id=c.content_variant_id JOIN workspace_members m ON m.workspace_id=c.workspace_id JOIN workspaces w ON w.id=c.workspace_id JOIN organizations o ON o.id=w.organization_id AND o.status='active' JOIN organization_entitlements oe ON oe.organization_id=o.id AND oe.product='socialpilot_ai' AND oe.enabled=true WHERE m.user_id=$1 AND m.status='active' ORDER BY c.scheduled_at DESC LIMIT 100`,[req.user.id]);ok(res,{jobs:rows});}catch(e){next(e);}
+});
+app.post('/api/v1/publishing/jobs/:id/cancel',requireAuth,async(req,res,next)=>{
+ try{const {rows}=await query(`UPDATE publishing_jobs j SET status='cancelled' FROM calendar_entries c,workspace_members m,workspaces w,organizations o,organization_entitlements oe WHERE j.calendar_entry_id=c.id AND m.workspace_id=c.workspace_id AND w.id=c.workspace_id AND o.id=w.organization_id AND o.status='active' AND oe.organization_id=o.id AND oe.product='socialpilot_ai' AND oe.enabled=true AND m.user_id=$2 AND m.status='active' AND j.id=$1 AND j.status IN ('scheduled','queued') RETURNING j.id`,[req.params.id,req.user.id]);if(!rows[0])return fail(res,409,'VALIDATION_ERROR','Job cannot be cancelled');ok(res,{cancelled:true});}catch(e){next(e);}
+});
+app.get('/api/v1/usage',requireAuth,async(req,res,next)=>{try{const {rows}=await query(`SELECT provider,model,COUNT(*) calls,COALESCE(SUM(input_units),0) input_units,COALESCE(SUM(output_units),0) output_units,COALESCE(SUM(cost_inr),0) recorded_cost_inr FROM usage_events u JOIN workspace_members m ON m.workspace_id=u.workspace_id JOIN workspaces w ON w.id=u.workspace_id JOIN organization_entitlements oe ON oe.organization_id=w.organization_id AND oe.product='socialpilot_ai' AND oe.enabled=true WHERE m.user_id=$1 GROUP BY provider,model`,[req.user.id]);ok(res,{usage:rows});}catch(e){next(e);}});
+app.use((err,req,res,next)=>{console.error(err.message);res.status(500).json({ok:false,error:{code:'INTERNAL',message:'Unexpected server error'}});});
+app.listen(process.env.PORT||4000,()=>console.log(`MAYPILOT API listening on ${process.env.PORT||4000}`));
