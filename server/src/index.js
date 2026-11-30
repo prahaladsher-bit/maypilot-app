@@ -125,11 +125,14 @@ app.put('/api/v1/admin/platform-controls/:platform',requireAuth,requireSuperAdmi
 });
 app.post('/api/v1/admin/platforms/:platform/verify',requireAuth,requireSuperAdmin,async(req,res,next)=>{
  try{
-  const {testsPassed,testsTotal,testSummary}=req.body||{};
-  if(req.params.platform!=='telegram')return fail(res,409,'VALIDATION_ERROR','Only the current Telegram connector can be verified in this release');
-  if(testsPassed!==5||testsTotal!==5||!String(testSummary||'').trim())return fail(res,400,'VALIDATION_ERROR','Telegram verification requires 5/5 recorded acceptance checks and a test summary');
-  const {rows}=await query("UPDATE platform_registry SET integration_status='connector_verified',status_label='Connector verified · acceptance 5/5',publishing_enabled=false,detail=$1,updated_at=now() WHERE platform='telegram' RETURNING platform,integration_status,status_label,detail",[`Acceptance test recorded by MAYPILOT Super Admin: ${testSummary}`]);
-  await query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES($1,'platform.connector.verified','platform','telegram',$2)",[req.user.id,JSON.stringify({testsPassed,testsTotal,testSummary})]);ok(res,{platform:rows[0],publishingStillDisabled:true});
+  const {socialAccountId}=req.body||{};
+  if(req.params.platform!=='telegram')return fail(res,409,'VALIDATION_ERROR','Only Telegram can be verified in this release');
+  if(!socialAccountId)return fail(res,400,'VALIDATION_ERROR','socialAccountId from a real Telegram test is required');
+  const {rows:proof}=await query(`SELECT id,metadata FROM audit_logs WHERE action='telegram.acceptance_test' AND target_type='social_account' AND target_id=$1 AND created_at>now()-interval '24 hours' AND metadata->>'passed'='5' AND metadata->>'total'='5' ORDER BY created_at DESC LIMIT 1`,[socialAccountId]);
+  if(!proof[0])return fail(res,409,'ACCEPTANCE_TEST_REQUIRED','No genuine 5/5 Telegram test was found in the last 24 hours');
+  const {rows}=await query("UPDATE platform_registry SET integration_status='connector_verified',status_label='Connector verified · acceptance 5/5',publishing_enabled=false,detail='Verified from a real five-step Telegram Bot API test; publishing remains disabled until explicitly enabled.',updated_at=now() WHERE platform='telegram' RETURNING platform,integration_status,status_label,detail");
+  await query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES($1,'platform.connector.verified','platform','telegram',$2)",[req.user.id,JSON.stringify({socialAccountId,proofAuditId:proof[0].id})]);
+  ok(res,{platform:rows[0],publishingStillDisabled:true});
  }catch(e){next(e);}
 });
 app.put('/api/v1/admin/settings/global-publishing',requireAuth,requireSuperAdmin,async(req,res,next)=>{
