@@ -370,8 +370,17 @@ app.post('/api/v1/billing/subscriptions/:id/change-plan',requireAuth,async(req,r
  try{const {workspaceId,planCode,billingInterval='monthly'}=req.body||{};const org=await billingOrg(req.user.id,workspaceId);if(!org||!['owner','admin'].includes(org.role))return fail(res,403,'FORBIDDEN','Workspace owner/admin required');
   const {rows:s}=await query('SELECT s.*,p.product,p.currency FROM subscriptions s JOIN product_plans p ON p.id=s.plan_id WHERE s.id=$1 AND s.organization_id=$2',[req.params.id,org.organization_id]);if(!s[0])return fail(res,404,'NOT_FOUND','Subscription not found');
   const plan=await billingPlan(s[0].product,planCode,billingInterval);if(!plan)return fail(res,404,'PLAN_NOT_FOUND','Active plan not found');
-  if(s[0].billing_provider==='razorpay')return fail(res,409,'PROVIDER_ACTION_REQUIRED','Razorpay plan changes require provider-side subscription replacement; create a new subscription for the selected plan');
-  if(!process.env.STRIPE_SECRET_KEY||!s[0].provider_subscription_id)return fail(res,409,'PROVIDER_ACTION_REQUIRED','Stripe subscription is not active at provider');
+  if(!s[0].provider_subscription_id)return fail(res,409,'PROVIDER_ACTION_REQUIRED','Subscription has no provider subscription ID');
+  if(s[0].billing_provider==='razorpay'){
+   const razorPlan=process.env['RAZORPAY_PLAN_'+String(planCode).toUpperCase()+'_'+billingInterval.toUpperCase()];
+   if(!process.env.RAZORPAY_KEY_ID||!process.env.RAZORPAY_KEY_SECRET)return fail(res,503,'BILLING_NOT_CONFIGURED','Razorpay is not configured');
+   if(!razorPlan)return fail(res,503,'BILLING_PLAN_NOT_CONFIGURED','Razorpay plan mapping missing');
+   const scheduleChangeAt=req.body?.scheduleChangeAt==='now'?'now':'cycle_end';
+   const updated=await providerFetch('https://api.razorpay.com/v1/subscriptions/'+encodeURIComponent(s[0].provider_subscription_id),{method:'PATCH',headers:{authorization:razorpayAuth(),'content-type':'application/json'},body:JSON.stringify({plan_id:razorPlan,schedule_change_at:scheduleChangeAt,customer_notify:true})});
+   if(scheduleChangeAt==='now')await query('UPDATE subscriptions SET plan_id=$2,updated_at=now() WHERE id=$1',[s[0].id,plan.id]);
+   ok(res,{subscriptionId:s[0].id,providerSubscriptionId:updated.id,changeSubmitted:true,scheduleChangeAt,planChangePending:scheduleChangeAt==='cycle_end'});return;
+  }
+  if(s[0].billing_provider!=='stripe'||!process.env.STRIPE_SECRET_KEY)return fail(res,503,'BILLING_NOT_CONFIGURED','Stripe is not configured');
   const priceId=process.env['STRIPE_PRICE_'+String(s[0].product+'_'+planCode+'_'+billingInterval).toUpperCase()];if(!priceId)return fail(res,503,'BILLING_PLAN_NOT_CONFIGURED','Stripe price mapping missing');
   const current=await providerFetch('https://api.stripe.com/v1/subscriptions/'+encodeURIComponent(s[0].provider_subscription_id),{headers:{authorization:stripeAuth()}});
   const item=current.items?.data?.[0];if(!item)return fail(res,409,'PROVIDER_STATE_INVALID','Stripe subscription item not found');
