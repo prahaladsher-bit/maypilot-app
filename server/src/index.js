@@ -265,6 +265,7 @@ app.post('/api/v1/content/generate',requireAuth,async(req,res,next)=>{
   const {rows:w}=await query(`SELECT ws.*,o.id organization_id FROM workspaces ws JOIN organizations o ON o.id=ws.organization_id JOIN workspace_members m ON m.workspace_id=ws.id JOIN organization_entitlements oe ON oe.organization_id=o.id AND oe.product='socialpilot_ai' AND oe.enabled=true WHERE ws.id=$1 AND m.user_id=$2 AND m.status='active' AND o.status='active'`,[workspaceId,req.user.id]);if(!w[0])return fail(res,403,'FORBIDDEN','Workspace access denied');
   const {rows:b}=await query('SELECT * FROM brands WHERE workspace_id=$1',[workspaceId]);if(!b[0]?.name)return fail(res,400,'VALIDATION_ERROR','Complete Brand Kit first');
   const generated=await generateTelegramCaption({workspace:w[0],brand:b[0],brief});
+  if(req.aborted||res.destroyed)return;
   const item=await query('INSERT INTO content_items(workspace_id,brief,status,created_by) VALUES($1,$2,\'awaiting_approval\',$3) RETURNING id',[workspaceId,brief,req.user.id]);
   const variant=await query('INSERT INTO content_variants(content_item_id,caption,format,payload_json) VALUES($1,$2,$3,$4) RETURNING id',[item.rows[0].id,generated.caption,photoFileId?'photo':'text',JSON.stringify(photoFileId?{photo_file_id:photoFileId}:{})]);
   await query('INSERT INTO content_versions(content_variant_id,version_no,caption,edited_by) VALUES($1,1,$2,$3)',[variant.rows[0].id,generated.caption,req.user.id]);
@@ -459,5 +460,9 @@ app.post('/api/v1/billing/webhooks/stripe',async(req,res)=>{
  }catch(e){console.error('Stripe webhook:',e.message);res.status(500).json({ok:false});}
 });
 
-app.use((err,req,res,next)=>{console.error(err.message);res.status(500).json({ok:false,error:{code:'INTERNAL',message:'Unexpected server error'}});});
+app.use((err,req,res,next)=>{
+ if(err?.code==='provider_busy')return res.status(503).json({ok:false,error:{code:'provider_busy',message:'Gemini is temporarily busy. Please try again shortly.'}});
+ console.error(err.message);
+ res.status(500).json({ok:false,error:{code:'INTERNAL',message:'Unexpected server error'}});
+});
 app.listen(process.env.PORT||4000,()=>console.log(`MAYPILOT API listening on ${process.env.PORT||4000}`));
