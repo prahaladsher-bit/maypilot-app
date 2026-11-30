@@ -7,7 +7,7 @@ import{LayoutDashboard,PenSquare,CalendarDays,Send,Settings,ShieldCheck,PauseCir
 let API_BASE=(import.meta.env.VITE_API_URL||'').trim().replace(/\/$/,'');
 if(API_BASE && !/^https?:\/\//i.test(API_BASE)) API_BASE='https://'+API_BASE;
 const API=API_BASE+'/api/v1';let csrfToken=null;
-async function api(path,opts={}){const method=(opts.method||'GET').toUpperCase();if(!['GET','HEAD','OPTIONS'].includes(method)&&path!='/auth/login'){if(!csrfToken){const c=await fetch(API+'/auth/csrf',{credentials:'include'});const cj=await c.json();csrfToken=cj.data?.csrfToken;}opts.headers={...(opts.headers||{}),'x-csrf-token':csrfToken};}const r=await fetch(API+path,{credentials:'include',headers:{'content-type':'application/json',...(opts.headers||{})},...opts});const j=await r.json().catch(()=>({}));if(!r.ok||!j.ok)throw new Error(j.error?.message||'Request failed');return j.data;}
+async function api(path,opts={}){const method=(opts.method||'GET').toUpperCase();if(!['GET','HEAD','OPTIONS'].includes(method)&&path!='/auth/login'){if(!csrfToken){const c=await fetch(API+'/auth/csrf',{credentials:'include'});const cj=await c.json();csrfToken=cj.data?.csrfToken;}opts.headers={...(opts.headers||{}),'x-csrf-token':csrfToken};}const r=await fetch(API+path,{credentials:'include',...opts,headers:{...(opts.headers||{}),'content-type':'application/json'}});const j=await r.json().catch(()=>({}));if(!r.ok||!j.ok)throw new Error(j.error?.message||'Request failed');return j.data;}
 const nav=[['Overview',LayoutDashboard],['Content Studio',PenSquare],['Calendar',CalendarDays],['Publishing Queue',Send],['Brand Kit',Settings],['Connect Telegram',Send]];
 
 export function App(){
