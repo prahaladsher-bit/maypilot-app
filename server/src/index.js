@@ -424,7 +424,6 @@ app.put('/api/v1/billing/profile',requireAuth,async(req,res,next)=>{
 app.get('/api/v1/billing/invoices',requireAuth,async(req,res,next)=>{
  try{const {rows}=await query(`SELECT i.id,i.invoice_number,i.currency,i.subtotal_minor,i.tax_minor,i.total_minor,i.status,i.issued_at,i.due_at,i.paid_at FROM invoices i JOIN workspace_members m ON m.user_id=$1 AND m.status='active' JOIN workspaces w ON w.id=m.workspace_id AND w.organization_id=i.organization_id ORDER BY i.created_at DESC LIMIT 100`,[req.user.id]);ok(res,{invoices:rows});}catch(e){next(e);}
 });
-});
 app.get('/api/v1/billing/invoices/:id/pdf',requireAuth,async(req,res,next)=>{
  try{
   const {rows}=await query(`SELECT i.* FROM invoices i JOIN workspace_members m ON m.user_id=$2 AND m.status='active' JOIN workspaces w ON w.id=m.workspace_id AND w.organization_id=i.organization_id WHERE i.id=$1 LIMIT 1`,[req.params.id,req.user.id]);
