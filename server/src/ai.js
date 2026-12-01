@@ -37,11 +37,12 @@ Return only the post caption. Keep text within 4096 characters.`;
    const message=String(error?.message||error||'Gemini request failed').slice(0,1000);
    const status=Number(error?.status||error?.statusCode||error?.response?.status)||null;
    console.error(JSON.stringify({event:'gemini.call_failed',provider:'google_gemini',model:modelName,http_status:status,error_message:message,attempt,latency_ms:latencyMs}));
-   const retryable=status===429||(status!==null&&status>=500&&status<=599);
+   const timedOut=error?.name==='TimeoutError'||error?.name==='AbortError'||/timed?\s*out|aborted/i.test(message);
+   const retryable=timedOut||status===429||(status!==null&&status>=500&&status<=599);
    if(!retryable||attempt>maxRetries){
     if(retryable){
      const busyError=new Error('Gemini is temporarily busy. Please try again shortly.');
-     busyError.code='provider_busy';busyError.status=status;busyError.provider='google_gemini';busyError.model=modelName;
+     busyError.code='provider_busy';busyError.status=status;busyError.provider='google_gemini';busyError.model=modelName;busyError.cause=error;
      throw busyError;
     }
     throw error;
