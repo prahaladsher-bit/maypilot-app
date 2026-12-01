@@ -354,7 +354,7 @@ app.post('/api/v1/billing/subscriptions',requireAuth,async(req,res,next)=>{
   let providerCustomerId=null,providerSubscriptionId=null,checkoutUrl=null,checkoutId=null;
   if(provider==='razorpay'){
    if(!process.env.RAZORPAY_KEY_ID||!process.env.RAZORPAY_KEY_SECRET)return fail(res,503,'BILLING_NOT_CONFIGURED','Razorpay is not configured by the platform administrator');
-   const key=process.env['RAZORPAY_PLAN_'+String(planCode).toUpperCase()+'_'+billingInterval.toUpperCase()];
+   const key=process.env['RAZORPAY_PLAN_'+String(product).toUpperCase()+'_'+String(planCode).toUpperCase()+'_'+billingInterval.toUpperCase()];
    if(!key)return fail(res,503,'BILLING_PLAN_NOT_CONFIGURED','Razorpay plan mapping is missing for this plan');
    const sub=await providerFetch('https://api.razorpay.com/v1/subscriptions',{method:'POST',headers:{authorization:razorpayAuth(),'content-type':'application/json'},body:JSON.stringify({plan_id:key,total_count:billingInterval==='yearly'?5:60,customer_notify:1,notes:{organization_id:org.organization_id,product,plan_code:planCode,billing_interval:billingInterval}})});
    providerSubscriptionId=sub.id;checkoutUrl=sub.short_url||null;checkoutId=sub.id;
@@ -382,7 +382,7 @@ app.post('/api/v1/billing/subscriptions/:id/change-plan',requireAuth,async(req,r
   const plan=await billingPlan(s[0].product,planCode,billingInterval);if(!plan)return fail(res,404,'PLAN_NOT_FOUND','Active plan not found');
   if(!s[0].provider_subscription_id)return fail(res,409,'PROVIDER_ACTION_REQUIRED','Subscription has no provider subscription ID');
   if(s[0].billing_provider==='razorpay'){
-   const razorPlan=process.env['RAZORPAY_PLAN_'+String(planCode).toUpperCase()+'_'+billingInterval.toUpperCase()];
+   const razorPlan=process.env['RAZORPAY_PLAN_'+String(s[0].product).toUpperCase()+'_'+String(planCode).toUpperCase()+'_'+billingInterval.toUpperCase()];
    if(!process.env.RAZORPAY_KEY_ID||!process.env.RAZORPAY_KEY_SECRET)return fail(res,503,'BILLING_NOT_CONFIGURED','Razorpay is not configured');
    if(!razorPlan)return fail(res,503,'BILLING_PLAN_NOT_CONFIGURED','Razorpay plan mapping missing');
    const scheduleChangeAt=req.body?.scheduleChangeAt==='now'?'now':'cycle_end';
