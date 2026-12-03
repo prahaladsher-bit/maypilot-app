@@ -263,13 +263,13 @@ app.post('/api/v1/social/telegram/:workspaceId/test',requireAuth,async(req,res,n
 });
 
 app.post('/api/v1/content/generate',requireAuth,async(req,res,next)=>{
- try{const {workspaceId,brief,photoFileId}=req.body||{};if(!workspaceId||!brief?.trim())return fail(res,400,'VALIDATION_ERROR','workspaceId and brief required');
+ try{const {workspaceId,brief,photoFileId,platform='telegram',imageUrl}=req.body||{};if(!['telegram','facebook','instagram'].includes(platform))return fail(res,400,'VALIDATION_ERROR','Unsupported platform');if(platform==='instagram'&&(!imageUrl||!/^https:\/\//i.test(imageUrl)))return fail(res,400,'VALIDATION_ERROR','Instagram publishing requires a public HTTPS image URL');if(!workspaceId||!brief?.trim())return fail(res,400,'VALIDATION_ERROR','workspaceId and brief required');
   const {rows:w}=await query(`SELECT ws.*,o.id organization_id FROM workspaces ws JOIN organizations o ON o.id=ws.organization_id JOIN workspace_members m ON m.workspace_id=ws.id JOIN organization_entitlements oe ON oe.organization_id=o.id AND oe.product='socialpilot_ai' AND oe.enabled=true WHERE ws.id=$1 AND m.user_id=$2 AND m.status='active' AND o.status='active'`,[workspaceId,req.user.id]);if(!w[0])return fail(res,403,'FORBIDDEN','Workspace access denied');
   const {rows:b}=await query('SELECT * FROM brands WHERE workspace_id=$1',[workspaceId]);if(!b[0]?.name)return fail(res,400,'VALIDATION_ERROR','Complete Brand Kit first');
   const generated=await generateTelegramCaption({workspace:w[0],brand:b[0],brief});
   if(req.aborted||res.destroyed)return;
   const item=await query('INSERT INTO content_items(workspace_id,brief,status,created_by) VALUES($1,$2,\'awaiting_approval\',$3) RETURNING id',[workspaceId,brief,req.user.id]);
-  const variant=await query('INSERT INTO content_variants(content_item_id,caption,format,payload_json) VALUES($1,$2,$3,$4) RETURNING id',[item.rows[0].id,generated.caption,photoFileId?'photo':'text',JSON.stringify(photoFileId?{photo_file_id:photoFileId}:{})]);
+  const payload=platform==='instagram'?{image_url:imageUrl}:platform==='telegram'&&photoFileId?{photo_file_id:photoFileId}:{};\n  const variant=await query('INSERT INTO content_variants(content_item_id,platform,caption,format,payload_json) VALUES($1,$2,$3,$4,$5) RETURNING id',[item.rows[0].id,platform,generated.caption,platform==='instagram'?'photo':photoFileId?'photo':'text',JSON.stringify(payload)]);
   await query('INSERT INTO content_versions(content_variant_id,version_no,caption,edited_by) VALUES($1,1,$2,$3)',[variant.rows[0].id,generated.caption,req.user.id]);
   ok(res,{contentItemId:item.rows[0].id,variantId:variant.rows[0].id,versionNo:1,caption:generated.caption,model:generated.model},201);
  }catch(e){next(e);}
@@ -294,9 +294,9 @@ app.post('/api/v1/content/variants/:variantId/approve',requireAuth,async(req,res
 });
 app.post('/api/v1/calendar/entries',requireAuth,async(req,res,next)=>{
  try{const {workspaceId,variantId,versionNo,scheduledAt}=req.body||{};if(!workspaceId||!variantId||!versionNo||!scheduledAt)return fail(res,400,'VALIDATION_ERROR','Missing schedule fields');
-  const {rows}=await query(`SELECT v.id FROM content_variants v JOIN content_items i ON i.id=v.content_item_id JOIN workspace_members m ON m.workspace_id=i.workspace_id JOIN workspaces w ON w.id=i.workspace_id JOIN organizations o ON o.id=w.organization_id AND o.status='active' JOIN organization_entitlements oe ON oe.organization_id=o.id AND oe.product='socialpilot_ai' AND oe.enabled=true JOIN approvals a ON a.content_variant_id=v.id AND a.version_no=$3 AND a.status='approved' WHERE v.id=$2 AND i.workspace_id=$1 AND m.user_id=$4 AND m.status='active'`,[workspaceId,variantId,versionNo,req.user.id]);if(!rows[0])return fail(res,403,'FORBIDDEN','Only an approved version in your workspace can be scheduled');
+  const {rows}=await query(`SELECT v.id,v.platform FROM content_variants v JOIN content_items i ON i.id=v.content_item_id JOIN workspace_members m ON m.workspace_id=i.workspace_id JOIN workspaces w ON w.id=i.workspace_id JOIN organizations o ON o.id=w.organization_id AND o.status='active' JOIN organization_entitlements oe ON oe.organization_id=o.id AND oe.product='socialpilot_ai' AND oe.enabled=true JOIN approvals a ON a.content_variant_id=v.id AND a.version_no=$3 AND a.status='approved' WHERE v.id=$2 AND i.workspace_id=$1 AND m.user_id=$4 AND m.status='active'`,[workspaceId,variantId,versionNo,req.user.id]);if(!rows[0])return fail(res,403,'FORBIDDEN','Only an approved version in your workspace can be scheduled');
   const e=await query('INSERT INTO calendar_entries(workspace_id,content_variant_id,version_no,scheduled_at) VALUES($1,$2,$3,$4) RETURNING *',[workspaceId,variantId,versionNo,scheduledAt]);
-  const j=await query('INSERT INTO publishing_jobs(calendar_entry_id) VALUES($1) RETURNING *',[e.rows[0].id]);await publishQueue.add('publish',{jobId:j.rows[0].id},{...publishJobOptions,delay:Math.max(0,new Date(scheduledAt).getTime()-Date.now()),jobId:j.rows[0].id});
+  const j=await query('INSERT INTO publishing_jobs(calendar_entry_id,platform) VALUES($1,$2) RETURNING *',[e.rows[0].id,rows[0].platform]);await publishQueue.add('publish',{jobId:j.rows[0].id},{...publishJobOptions,delay:Math.max(0,new Date(scheduledAt).getTime()-Date.now()),jobId:j.rows[0].id});
   ok(res,{entry:e.rows[0],job:j.rows[0]},201);
  }catch(e){next(e);}
 });
