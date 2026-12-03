@@ -48,7 +48,7 @@ services:
       # The client origin(s) allowed to call the API with credentials.
       # Comma-separated if more than one.
       - key: APP_ORIGIN
-        value: https://maypilot-app.onrender.com
+        value: https://app.maypilot.com
       # Super Admin login for the first seed-admin run (see DEPLOY-RENDER.md).
       - key: ADMIN_EMAIL
         sync: false
