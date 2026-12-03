@@ -20,6 +20,7 @@ const publishMeta=async(r,token)=>{
   return result.id;
  }
  if(r.platform==='instagram'){
+  if(String(r.caption||'').length>2200)throw new Error('Instagram captions must be 2,200 characters or fewer');
   const imageUrl=r.payload_json?.image_url;
   if(!imageUrl||!/^https:\/\//i.test(imageUrl))throw new Error('Instagram feed publishing requires a publicly reachable HTTPS image URL');
   const media=await graphCall(r.external_account_id+'/media',token,{image_url:imageUrl,caption:r.caption});
@@ -78,6 +79,7 @@ const worker=new Worker('telegram-publish',async job=>{
   await query("UPDATE publishing_jobs SET status='published' WHERE id=$1",[r.id]);
   await query("UPDATE calendar_entries SET status='published' WHERE id=$1",[r.calendar_entry_id]);
   await query('INSERT INTO publishing_logs(publishing_job_id,response_summary,external_post_id) VALUES($1,$2,$3)',[r.id,r.platform+' publish confirmed',externalId]);
+  if(r.platform==='facebook'||r.platform==='instagram')await query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES(NULL,'meta.publish.confirmed','publishing_job',$1,$2)",[r.id,JSON.stringify({platform:r.platform,externalPostId:externalId})]);
  }catch(e){
   const ambiguous=e.name==='TypeError'||/fetch failed|network|timeout/i.test(e.message);
   await query("UPDATE publish_attempts SET state=$3,finished_at=now() WHERE publishing_job_id=$1 AND attempt_no=$2",[r.id,attemptNo,ambiguous?'ambiguous':'failed']);
