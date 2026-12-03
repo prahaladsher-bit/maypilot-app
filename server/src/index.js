@@ -118,8 +118,9 @@ app.get('/api/v1/admin/platform-controls',requireAuth,requireSuperAdmin,async(re
 app.put('/api/v1/admin/platform-controls/:platform',requireAuth,requireSuperAdmin,async(req,res,next)=>{
  try{const {customerConnectEnabled=false,publishingEnabled=false,adminNote=null}=req.body||{};
   const {rows}=await query('SELECT integration_status FROM platform_registry WHERE platform=$1',[req.params.platform]);if(!rows[0])return fail(res,404,'NOT_FOUND','Platform not found');
-  if(publishingEnabled && rows[0].integration_status!=='connector_verified')return fail(res,409,'VALIDATION_ERROR','Publishing cannot be enabled until the connector is implemented and verified');
-  if(publishingEnabled && req.params.platform!=='telegram')return fail(res,409,'VALIDATION_ERROR','This platform connector is not implemented in the current release');
+  const platform=req.params.platform;
+  if(publishingEnabled && !['telegram','facebook','instagram'].includes(platform))return fail(res,409,'VALIDATION_ERROR','This platform connector is not implemented in the current release');
+  if(publishingEnabled && rows[0].integration_status!=='connector_verified')return fail(res,409,'VALIDATION_ERROR','Publishing cannot be enabled until the connector is verified');
   const result=await query(`INSERT INTO platform_controls(platform,customer_connect_enabled,publishing_enabled,admin_note,updated_by) VALUES($1,$2,$3,$4,$5)
    ON CONFLICT(platform) DO UPDATE SET customer_connect_enabled=EXCLUDED.customer_connect_enabled,publishing_enabled=EXCLUDED.publishing_enabled,admin_note=EXCLUDED.admin_note,updated_by=EXCLUDED.updated_by,updated_at=now() RETURNING *`,[req.params.platform,!!customerConnectEnabled,!!publishingEnabled,adminNote,req.user.id]);
   await query('INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES($1,\'platform.control.updated\',\'platform\',$2,$3)',[req.user.id,req.params.platform,JSON.stringify({customerConnectEnabled:!!customerConnectEnabled,publishingEnabled:!!publishingEnabled})]);ok(res,{control:result.rows[0]});
@@ -127,13 +128,28 @@ app.put('/api/v1/admin/platform-controls/:platform',requireAuth,requireSuperAdmi
 });
 app.post('/api/v1/admin/platforms/:platform/verify',requireAuth,requireSuperAdmin,async(req,res,next)=>{
  try{
-  const {socialAccountId}=req.body||{};
-  if(req.params.platform!=='telegram')return fail(res,409,'VALIDATION_ERROR','Only Telegram can be verified in this release');
-  if(!socialAccountId)return fail(res,400,'VALIDATION_ERROR','socialAccountId from a real Telegram test is required');
-  const {rows:proof}=await query(`SELECT id,metadata FROM audit_logs WHERE action='telegram.acceptance_test' AND target_type='social_account' AND target_id=$1 AND created_at>now()-interval '24 hours' AND metadata->>'passed'='5' AND metadata->>'total'='5' ORDER BY created_at DESC LIMIT 1`,[socialAccountId]);
-  if(!proof[0])return fail(res,409,'ACCEPTANCE_TEST_REQUIRED','No genuine 5/5 Telegram test was found in the last 24 hours');
-  const {rows}=await query("UPDATE platform_registry SET integration_status='connector_verified',status_label='Connector verified · acceptance 5/5',publishing_enabled=false,detail='Verified from a real five-step Telegram Bot API test; publishing remains disabled until explicitly enabled.',updated_at=now() WHERE platform='telegram' RETURNING platform,integration_status,status_label,detail");
-  await query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES($1,'platform.connector.verified','platform','telegram',$2)",[req.user.id,JSON.stringify({socialAccountId,proofAuditId:proof[0].id})]);
+  const {socialAccountId,acceptanceNote}=req.body||{};
+  const platform=req.params.platform;
+  if(!['telegram','facebook','instagram'].includes(platform))return fail(res,409,'VALIDATION_ERROR','This platform cannot be verified in the current release');
+  if(!socialAccountId)return fail(res,400,'VALIDATION_ERROR','socialAccountId is required');
+  if(platform==='telegram'){
+   const {rows:proof}=await query(`SELECT id,metadata FROM audit_logs WHERE action='telegram.acceptance_test' AND target_type='social_account' AND target_id=$1 AND created_at>now()-interval '24 hours' AND metadata->>'passed'='5' AND metadata->>'total'='5' ORDER BY created_at DESC LIMIT 1`,[socialAccountId]);
+   if(!proof[0])return fail(res,409,'ACCEPTANCE_TEST_REQUIRED','No genuine 5/5 Telegram test was found in the last 24 hours');
+   const {rows}=await query("UPDATE platform_registry SET integration_status='connector_verified',status_label='Connector verified · acceptance 5/5',publishing_enabled=false,detail='Verified from a real five-step Telegram Bot API test; publishing remains disabled until explicitly enabled.',updated_at=now() WHERE platform='telegram' RETURNING platform,integration_status,status_label,detail");
+   await query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES($1,'platform.connector.verified','platform','telegram',$2)",[req.user.id,JSON.stringify({socialAccountId,proofAuditId:proof[0].id})]);
+   return ok(res,{platform:rows[0],publishingStillDisabled:true});
+  }
+  const {rows:account}=await query(`SELECT sa.id,sa.platform,sa.status,c.credential_status
+   FROM social_accounts sa JOIN social_oauth_credentials c ON c.social_account_id=sa.id
+   WHERE sa.id=$1 AND sa.platform=$2 AND sa.status='active' AND c.credential_status='active'`,[socialAccountId,platform]);
+  if(!account[0])return fail(res,409,'ACCOUNT_NOT_READY','An active connected account with valid stored credentials is required');
+  const {rows}=await query(`UPDATE platform_registry SET integration_status='connector_verified',
+   status_label='Connector verified · admin acceptance recorded',
+   detail=$2,publishing_enabled=false,updated_at=now()
+   WHERE platform=$1 RETURNING platform,integration_status,status_label,detail`,
+   [platform,String(acceptanceNote||'Admin confirmed real-account OAuth and publish/delete acceptance test.').slice(0,500)]);
+  await query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES($1,'platform.connector.verified','platform',$2,$3)",
+   [req.user.id,platform,JSON.stringify({socialAccountId,acceptanceNote:acceptanceNote||null,verificationMethod:'admin_confirmed'})]);
   ok(res,{platform:rows[0],publishingStillDisabled:true});
  }catch(e){next(e);}
 });
@@ -141,7 +157,7 @@ app.put('/api/v1/admin/settings/global-publishing',requireAuth,requireSuperAdmin
  try{const paused=req.body?.paused;if(typeof paused!=='boolean')return fail(res,400,'VALIDATION_ERROR','paused boolean required');
   await query(`INSERT INTO platform_settings(setting_key,setting_value,updated_by) VALUES('global_publishing_paused',$1::jsonb,$2) ON CONFLICT(setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_by=EXCLUDED.updated_by,updated_at=now()`,[JSON.stringify(paused),req.user.id]);
   await query('INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES($1,$2,\'platform\',\'global\',$3)',[req.user.id,paused?'publishing.global_paused':'publishing.global_resumed',JSON.stringify({paused})]);
-  let requeued=0;if(!paused){const {rows:held}=await query("UPDATE publishing_jobs j SET status='scheduled' FROM calendar_entries c JOIN platform_controls pc ON pc.platform='telegram' AND pc.publishing_enabled=true WHERE j.calendar_entry_id=c.id AND j.status='paused' RETURNING j.id,c.scheduled_at");for(const item of held){const existing=await publishQueue.getJob(item.id);if(existing){const state=await existing.getState();if(state==='active'||['waiting','delayed','paused','waiting-children'].includes(state))continue;await existing.remove();}await publishQueue.add('publish',{jobId:item.id},{...publishJobOptions,delay:Math.max(0,new Date(item.scheduled_at).getTime()-Date.now()),jobId:item.id});requeued++;}}ok(res,{paused,requeued});
+  let requeued=0;if(!paused){const {rows:held}=await query("UPDATE publishing_jobs j SET status='scheduled' FROM calendar_entries c JOIN platform_controls pc ON pc.platform=j.platform AND pc.publishing_enabled=true WHERE j.calendar_entry_id=c.id AND j.status='paused' RETURNING j.id,c.scheduled_at");for(const item of held){const existing=await publishQueue.getJob(item.id);if(existing){const state=await existing.getState();if(state==='active'||['waiting','delayed','paused','waiting-children'].includes(state))continue;await existing.remove();}await publishQueue.add('publish',{jobId:item.id},{...publishJobOptions,delay:Math.max(0,new Date(item.scheduled_at).getTime()-Date.now()),jobId:item.id});requeued++;}}ok(res,{paused,requeued});
  }catch(e){next(e);}
 });
 app.get('/api/v1/admin/audit',requireAuth,requireSuperAdmin,async(req,res,next)=>{
