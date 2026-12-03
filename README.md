@@ -70,14 +70,14 @@ The in-progress connector lives on `feature/meta-facebook-instagram-oauth`; it i
 - `META_APP_ID`: MAYPILOT Meta App ID.
 - `META_APP_SECRET`: Meta App Secret. Keep it only in Render secrets; never commit it or paste it into chat.
 - `META_GRAPH_API_VERSION`: a currently supported Meta Graph API version, e.g. replace `vXX.0` with the version selected for the app.
-- `META_REDIRECT_URI`: `https://maypilot-api.onrender.com/api/v1/social/meta/callback`
+- `META_REDIRECT_URI`: `https://api.maypilot.com/api/v1/social/meta/callback`
 - `META_LOGIN_CONFIG_ID`: optional Facebook Login for Business configuration ID, if the selected login configuration requires it.
 - `META_WEBHOOK_VERIFY_TOKEN`: a private random string that must exactly match the token entered in Meta Webhooks configuration.
 
 Add this exact OAuth Redirect URI in the Meta app's Facebook Login / Valid OAuth Redirect URIs:
-`https://maypilot-api.onrender.com/api/v1/social/meta/callback`
+`https://api.maypilot.com/api/v1/social/meta/callback`
 
-The callback exchanges the short-lived user token for a long-lived user token before requesting Page access tokens. Page-token expiry must be checked from Meta's actual response/debug information; do not assume the user's 60-day expiry is the Page token expiry. The webhook endpoint is `GET/POST https://maypilot-api.onrender.com/api/v1/webhooks/meta`; POST requests are verified using `X-Hub-Signature-256`. Add only the webhook fields needed for the enabled Meta use cases.
+The callback exchanges the short-lived user token for a long-lived user token before requesting Page access tokens. Page-token expiry must be checked from Meta's actual response/debug information; do not assume the user's 60-day expiry is the Page token expiry. The webhook endpoint is `GET/POST https://api.maypilot.com/api/v1/webhooks/meta`; POST requests are verified using `X-Hub-Signature-256`. Add only the webhook fields needed for the enabled Meta use cases.
 
 Organic publishing still requires the separate Facebook Page and Instagram publishing worker, customer Connect UI, account-level verification, and real end-to-end acceptance tests. Do not enable platform connection/publishing gates or deploy this feature until those are complete. The Instagram API requires an eligible professional account linked to a Facebook Page for this Facebook Login route.
 
@@ -96,7 +96,7 @@ Do not buy hosting or deploy production until the 5/5 end-to-end test and 1-week
 
 Set server-only Render API environment variables: `META_APP_ID`, `META_APP_SECRET`, `META_GRAPH_API_VERSION` (a currently supported version), `META_REDIRECT_URI`, `META_WEBHOOK_VERIFY_TOKEN`, and optionally `META_LOGIN_CONFIG_ID`. Never expose the App Secret or access tokens in Vite/client variables or commit their values.
 
-Register this exact Valid OAuth Redirect URI in the Meta app: `https://maypilot-api.onrender.com/api/v1/social/meta/callback`. Configure webhook callback `https://maypilot-api.onrender.com/api/v1/webhooks/meta` and use the same random value in `META_WEBHOOK_VERIFY_TOKEN`. POST signatures are checked with the Meta App Secret. Subscribe only to the Page/Instagram fields required by the product.
+Register this exact Valid OAuth Redirect URI in the Meta app: `https://api.maypilot.com/api/v1/social/meta/callback`. Configure webhook callback `https://api.maypilot.com/api/v1/webhooks/meta` and use the same random value in `META_WEBHOOK_VERIFY_TOKEN`. POST signatures are checked with the Meta App Secret. Subscribe only to the Page/Instagram fields required by the product.
 
 The callback exchanges the authorization code for a short-lived user token, exchanges that for a long-lived user token, then retrieves Page tokens and linked Instagram professional accounts. Page tokens are encrypted at rest; they are not guaranteed permanent and can be revoked or invalidated. Reconnect when a credential is revoked.
 
