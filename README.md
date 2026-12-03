@@ -45,7 +45,7 @@ MAYPILOT is the parent SaaS platform. SocialPilot AI is the first customer-facin
 1. Install Node.js 20+, PostgreSQL 15+ and Redis 7+. Docker Desktop can be used for PostgreSQL and Redis.
 2. Copy `server/.env.example` to `server/.env`. Set a long random `SESSION_SECRET`, a base64 32-byte `TOKEN_ENCRYPTION_KEY`, `ADMIN_EMAIL`, a strong `ADMIN_PASSWORD`, and `GEMINI_API_KEY`. Do not paste secrets into chat.
 3. Create an empty PostgreSQL database named `maypilot_socialpilot`.
-4. Run all migrations in order: `server/migrations/001_init.sql`, `server/migrations/002_platform_registry.sql`, then `server/migrations/003_maypilot_super_admin.sql`, then `server/migrations/004_saas_commercial_and_integrations.sql`.
+4. Run all SQL migrations in `server/migrations` in filename order (`001_` through the latest `008_` migration). The API migration script applies unapplied migrations in order.
 5. In `server/`, run `npm install`, then `npm run migrate`, then `npm run seed-admin`. (The migration runner applies numbered SQL files in order and records them in `schema_migrations`.) This provisions the configured account as `super_admin`; do not share its password. Start the API with `npm run dev` and the worker in a second terminal with `npm run worker`.
 6. In `client/`, run `npm install` and `npm run dev`. Open the Vite URL shown in the terminal.
 
