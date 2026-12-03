@@ -18,9 +18,10 @@ MAYPILOT is the parent SaaS platform. SocialPilot AI is the first customer-facin
 - Platform readiness catalogue that distinguishes planned API integrations from partner-only access and WhatsApp messaging-only use
 - MAYPILOT Super Admin console: customer creation/suspension, product entitlements, platform connection gates, publishing controls, global pause and audit trail
 - Commercial foundations: configurable plan catalogue, subscriptions, payment transactions, invoices and payment-webhook deduplication tables
-- Meta Facebook Login OAuth foundation for Page discovery and linked Instagram professional-account discovery; short-lived user tokens are exchanged for long-lived user tokens before Page-token retrieval, with encrypted credentials at rest
-- Meta webhook verification/intake endpoint for signed event notifications; event-specific subscriptions must be configured in Meta Dashboard
-- Meta connector remains feature-branch-only and is not enabled for customer connections or publishing until UI, publish worker, app permissions, review and acceptance tests pass
+- Meta OAuth callback exchanges short-lived user tokens for long-lived user tokens before Page discovery; Page credentials are encrypted at rest and can still be revoked
+- Meta webhook GET verification and POST signature validation/intake; event-specific subscriptions must be configured in Meta Dashboard
+- Facebook Page feed publishing and Instagram image-feed publishing through the official Graph API worker; Instagram requires a public HTTPS image URL and caption <= 2,200 characters
+- Meta client connection page and platform-aware composer; Meta connection/publishing gates remain off until admin enables them and real acceptance tests/app review pass
 - Help Desk tenant-link and SSO bridge schema; live PHP Help Desk remains untouched
 - Organization-level tenant isolation and SocialPilot AI entitlement checks on workspace/content routes
 
@@ -88,3 +89,14 @@ Organic publishing still requires the separate Facebook Page and Instagram publi
 
 ## Important
 Do not buy hosting or deploy production until the 5/5 end-to-end test and 1-week real-post test pass. Never use the live Help Desk database or its credentials for this project.
+
+
+## Meta / Facebook + Instagram setup (feature branch)
+
+Set server-only Render API environment variables: `META_APP_ID`, `META_APP_SECRET`, `META_GRAPH_API_VERSION` (a currently supported version), `META_REDIRECT_URI`, `META_WEBHOOK_VERIFY_TOKEN`, and optionally `META_LOGIN_CONFIG_ID`. Never expose the App Secret or access tokens in Vite/client variables or commit their values.
+
+Register this exact Valid OAuth Redirect URI in the Meta app: `https://maypilot-api.onrender.com/api/v1/social/meta/callback`. Configure webhook callback `https://maypilot-api.onrender.com/api/v1/webhooks/meta` and use the same random value in `META_WEBHOOK_VERIFY_TOKEN`. POST signatures are checked with the Meta App Secret. Subscribe only to the Page/Instagram fields required by the product.
+
+The callback exchanges the authorization code for a short-lived user token, exchanges that for a long-lived user token, then retrieves Page tokens and linked Instagram professional accounts. Page tokens are encrypted at rest; they are not guaranteed permanent and can be revoked or invalidated. Reconnect when a credential is revoked.
+
+Facebook Page publishing uses `/feed` text posts. Instagram image-feed publishing uses `/media` then `/media_publish` and requires a public HTTPS image URL. A job is marked published only after Meta returns a confirmed post/media ID. Meta webhook events are signature-verified and stored for later event-specific processing.
