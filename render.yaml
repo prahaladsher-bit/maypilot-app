@@ -45,6 +45,11 @@ services:
       # a Gemini key is available — the API boots without it.
       - key: GEMINI_API_KEY
         sync: false
+      # AI model for caption generation. Must match the live Render env value
+      # (gemini-3.8-flash); the blueprint must not drift from it, or a future
+      # Blueprint sync would revert the model.
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
       # The client origin(s) allowed to call the API with credentials.
       # Comma-separated if more than one.
       - key: APP_ORIGIN
