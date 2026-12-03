@@ -115,7 +115,8 @@ export function registerMetaRoutes(app,{query,requireAuth,encryptSecret}) {
 
   app.get('/api/v1/webhooks/meta', (req,res)=>{
     const mode=req.query['hub.mode'],token=req.query['hub.verify_token'],challenge=req.query['hub.challenge'];
-    if(mode==='subscribe'&&token&&process.env.META_WEBHOOK_VERIFY_TOKEN&&crypto.timingSafeEqual(Buffer.from(String(token)),Buffer.from(String(process.env.META_WEBHOOK_VERIFY_TOKEN))))
+    const supplied=Buffer.from(String(token||'')),expectedToken=Buffer.from(String(process.env.META_WEBHOOK_VERIFY_TOKEN||''));
+    if(mode==='subscribe'&&supplied.length>0&&expectedToken.length>0&&supplied.length===expectedToken.length&&crypto.timingSafeEqual(supplied,expectedToken))
       return res.status(200).send(String(challenge||''));
     return res.sendStatus(403);
   });
