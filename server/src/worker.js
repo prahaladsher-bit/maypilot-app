@@ -4,6 +4,7 @@ import { connection } from './queue.js';
 import { query } from './db.js';
 import { decryptSecret } from './security.js';
 import { telegramCall } from './telegram.js';
+import { publishLinkedIn } from './linkedin.js';
 
 const graphVersion=()=>String(process.env.META_GRAPH_API_VERSION||'').trim();
 const graphCall=async(path,token,payload={})=>{
@@ -71,6 +72,9 @@ const worker=new Worker('telegram-publish',async job=>{
     ?await telegramCall(token,'sendPhoto',{chat_id:r.external_account_id,photo:r.payload_json?.photo_file_id,caption:r.caption})
     :await telegramCall(token,'sendMessage',{chat_id:r.external_account_id,text:r.caption});
    externalId=String(result.message_id);
+  }else if(r.platform==='linkedin'){
+   if(!r.access_token_ciphertext)throw new Error('LinkedIn OAuth credential missing');
+   externalId=await publishLinkedIn(r,decryptSecret(r.access_token_ciphertext));
   }else{
    if(!r.access_token_ciphertext)throw new Error('Meta OAuth credential missing');
    externalId=await publishMeta(r,decryptSecret(r.access_token_ciphertext));
@@ -80,6 +84,7 @@ const worker=new Worker('telegram-publish',async job=>{
   await query("UPDATE calendar_entries SET status='published' WHERE id=$1",[r.calendar_entry_id]);
   await query('INSERT INTO publishing_logs(publishing_job_id,response_summary,external_post_id) VALUES($1,$2,$3)',[r.id,r.platform+' publish confirmed',externalId]);
   if(r.platform==='facebook'||r.platform==='instagram')await query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES(NULL,'meta.publish.confirmed','publishing_job',$1,$2)",[r.id,JSON.stringify({platform:r.platform,externalPostId:externalId})]);
+  if(r.platform==='linkedin')await query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES(NULL,'linkedin.publish.confirmed','publishing_job',$1,$2)",[r.id,JSON.stringify({platform:r.platform,externalPostId:externalId})]);
  }catch(e){
   const ambiguous=e.name==='TypeError'||/fetch failed|network|timeout/i.test(e.message);
   await query("UPDATE publish_attempts SET state=$3,finished_at=now() WHERE publishing_job_id=$1 AND attempt_no=$2",[r.id,attemptNo,ambiguous?'ambiguous':'failed']);
