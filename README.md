@@ -18,16 +18,20 @@ MAYPILOT is the parent SaaS platform. SocialPilot AI is the first customer-facin
 - Platform readiness catalogue that distinguishes planned API integrations from partner-only access and WhatsApp messaging-only use
 - MAYPILOT Super Admin console: customer creation/suspension, product entitlements, platform connection gates, publishing controls, global pause and audit trail
 - Commercial foundations: configurable plan catalogue, subscriptions, payment transactions, invoices and payment-webhook deduplication tables
-- OAuth foundations for future provider-specific account connections; no unapproved provider is falsely marked live
+- Meta OAuth callback exchanges short-lived user tokens for long-lived user tokens before Page discovery; Page credentials are encrypted at rest and can still be revoked
+- Meta webhook GET verification and POST signature validation/intake; event-specific subscriptions must be configured in Meta Dashboard
+- Facebook Page feed publishing and Instagram image-feed publishing through the official Graph API worker; Instagram requires a public HTTPS image URL and caption <= 2,200 characters
+- Meta client connection page and platform-aware composer; Meta connection/publishing gates remain off until admin enables them and real acceptance tests/app review pass
 - Help Desk tenant-link and SSO bridge schema; live PHP Help Desk remains untouched
 - Organization-level tenant isolation and SocialPilot AI entitlement checks on workspace/content routes
 
 ## Platform truth / publishing policy
-- Telegram is the only connector implemented in this MVP. It must pass real test-channel acceptance before being described as production-ready.
-- Instagram, Facebook Pages, YouTube, LinkedIn, X, Threads, Pinterest and Google Business Profile are listed as future official-API integrations. Each requires its own OAuth, permissions, quota and/or app review. None is enabled for publishing in this MVP.
+- Telegram connector is implemented; it must pass real test-channel acceptance before being described as production-ready.
+- Facebook Pages and Instagram OAuth, webhook intake and feed publishing code are implemented on this feature branch, but are not yet verified or enabled for production. Real test-account acceptance and applicable Meta app review are still required.
+- YouTube, LinkedIn, X, Threads, Pinterest and Google Business Profile remain future official-API integrations.
 - WhatsApp Business is messaging-only here, not a general feed scheduler.
 - Snapchat, Reddit, ShareChat and Moj require access/approval or partner feasibility confirmation. They are not enabled.
-- There is no simulated publishing route in the application. `published` is written only by the Telegram worker after Telegram returns a successful API response and a message ID. Ambiguous network outcomes are marked `ambiguous` and are not blindly retried.
+- There is no simulated publishing route. A job is marked `published` only after the selected provider returns a successful external post ID. Ambiguous network outcomes are marked `ambiguous` and are not blindly retried.
 
 ## Stack
 - Node.js 20+ / Express
@@ -41,7 +45,7 @@ MAYPILOT is the parent SaaS platform. SocialPilot AI is the first customer-facin
 1. Install Node.js 20+, PostgreSQL 15+ and Redis 7+. Docker Desktop can be used for PostgreSQL and Redis.
 2. Copy `server/.env.example` to `server/.env`. Set a long random `SESSION_SECRET`, a base64 32-byte `TOKEN_ENCRYPTION_KEY`, `ADMIN_EMAIL`, a strong `ADMIN_PASSWORD`, and `GEMINI_API_KEY`. Do not paste secrets into chat.
 3. Create an empty PostgreSQL database named `maypilot_socialpilot`.
-4. Run all migrations in order: `server/migrations/001_init.sql`, `server/migrations/002_platform_registry.sql`, then `server/migrations/003_maypilot_super_admin.sql`, then `server/migrations/004_saas_commercial_and_integrations.sql`.
+4. Run all SQL migrations in `server/migrations` in filename order (`001_` through the latest `008_` migration). The API migration script applies unapplied migrations in order.
 5. In `server/`, run `npm install`, then `npm run migrate`, then `npm run seed-admin`. (The migration runner applies numbered SQL files in order and records them in `schema_migrations`.) This provisions the configured account as `super_admin`; do not share its password. Start the API with `npm run dev` and the worker in a second terminal with `npm run worker`.
 6. In `client/`, run `npm install` and `npm run dev`. Open the Vite URL shown in the terminal.
 
@@ -58,6 +62,25 @@ MAYPILOT is the parent SaaS platform. SocialPilot AI is the first customer-facin
 - These are database foundations, not completed Razorpay/Stripe OAuth or Help Desk SSO integrations. Those require provider credentials, webhook secrets and staging access.
 - Read `MAYPILOT-ONE-DELIVERY-SCOPE.md` for the consolidated build boundary and external dependencies.
 
+
+## Meta (Facebook Pages + Instagram) connector — feature branch only
+
+The in-progress connector lives on `feature/meta-facebook-instagram-oauth`; it is not merged or deployed. Configure these server-only Render environment variables when the code is ready for staging:
+
+- `META_APP_ID`: MAYPILOT Meta App ID.
+- `META_APP_SECRET`: Meta App Secret. Keep it only in Render secrets; never commit it or paste it into chat.
+- `META_GRAPH_API_VERSION`: a currently supported Meta Graph API version, e.g. replace `vXX.0` with the version selected for the app.
+- `META_REDIRECT_URI`: `https://maypilot-api.onrender.com/api/v1/social/meta/callback`
+- `META_LOGIN_CONFIG_ID`: optional Facebook Login for Business configuration ID, if the selected login configuration requires it.
+- `META_WEBHOOK_VERIFY_TOKEN`: a private random string that must exactly match the token entered in Meta Webhooks configuration.
+
+Add this exact OAuth Redirect URI in the Meta app's Facebook Login / Valid OAuth Redirect URIs:
+`https://maypilot-api.onrender.com/api/v1/social/meta/callback`
+
+The callback exchanges the short-lived user token for a long-lived user token before requesting Page access tokens. Page-token expiry must be checked from Meta's actual response/debug information; do not assume the user's 60-day expiry is the Page token expiry. The webhook endpoint is `GET/POST https://maypilot-api.onrender.com/api/v1/webhooks/meta`; POST requests are verified using `X-Hub-Signature-256`. Add only the webhook fields needed for the enabled Meta use cases.
+
+Organic publishing still requires the separate Facebook Page and Instagram publishing worker, customer Connect UI, account-level verification, and real end-to-end acceptance tests. Do not enable platform connection/publishing gates or deploy this feature until those are complete. The Instagram API requires an eligible professional account linked to a Facebook Page for this Facebook Login route.
+
 ## Verification state
 - Backend JavaScript syntax is checked during packaging.
 - Database migration execution, dependency installation, browser production build and real Telegram test-channel publishing still need to be run in an environment with PostgreSQL, Redis, dependencies and a user-owned Telegram test channel.
@@ -67,3 +90,14 @@ MAYPILOT is the parent SaaS platform. SocialPilot AI is the first customer-facin
 
 ## Important
 Do not buy hosting or deploy production until the 5/5 end-to-end test and 1-week real-post test pass. Never use the live Help Desk database or its credentials for this project.
+
+
+## Meta / Facebook + Instagram setup (feature branch)
+
+Set server-only Render API environment variables: `META_APP_ID`, `META_APP_SECRET`, `META_GRAPH_API_VERSION` (a currently supported version), `META_REDIRECT_URI`, `META_WEBHOOK_VERIFY_TOKEN`, and optionally `META_LOGIN_CONFIG_ID`. Never expose the App Secret or access tokens in Vite/client variables or commit their values.
+
+Register this exact Valid OAuth Redirect URI in the Meta app: `https://maypilot-api.onrender.com/api/v1/social/meta/callback`. Configure webhook callback `https://maypilot-api.onrender.com/api/v1/webhooks/meta` and use the same random value in `META_WEBHOOK_VERIFY_TOKEN`. POST signatures are checked with the Meta App Secret. Subscribe only to the Page/Instagram fields required by the product.
+
+The callback exchanges the authorization code for a short-lived user token, exchanges that for a long-lived user token, then retrieves Page tokens and linked Instagram professional accounts. Page tokens are encrypted at rest; they are not guaranteed permanent and can be revoked or invalidated. Reconnect when a credential is revoked.
+
+Facebook Page publishing uses `/feed` text posts. Instagram image-feed publishing uses `/media` then `/media_publish` and requires a public HTTPS image URL. A job is marked published only after Meta returns a confirmed post/media ID. Meta webhook events are signature-verified and stored for later event-specific processing.

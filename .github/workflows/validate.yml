@@ -1,7 +1,7 @@
 name: Validate MAYPILOT
 on:
   push:
-    branches: ["main", "chatgpt/**"]
+    branches: ["main", "chatgpt/**", "feature/**"]
   pull_request:
     branches: ["main"]
 jobs:
@@ -23,6 +23,8 @@ jobs:
         working-directory: server
         run: |
           node --check src/index.js
+          node --check src/meta.js
+          node --check src/worker.js
           node --check scripts/migrate.js
           node --check src/db.js
       - name: Install client dependencies from lockfile
