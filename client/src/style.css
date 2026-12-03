@@ -25,3 +25,12 @@
 .billing-price{font-size:26px;font-weight:700;letter-spacing:-.5px}
 .billing-price small{font-size:12px;font-weight:400;color:var(--muted,#778196)}
 @media(max-width:700px){.billing-sub{align-items:flex-start;flex-direction:column}.billing-actions{width:100%}}
+
+/* Saved draft picker in Content Studio */
+.draftrow{width:100%;display:flex;align-items:flex-start;justify-content:space-between;gap:16px;text-align:left;padding:14px 16px;margin-top:9px;border:1px solid #e4e8ef;border-radius:10px;background:#fff;color:#141b34;cursor:pointer}
+.draftrow:hover,.draftrow.selected{border-color:#8b83f6;background:#f8f7ff}
+.draftrow>span:first-child{display:grid;gap:5px;min-width:0}
+.draftrow b{font-size:12px}
+.draftrow small{font-size:10px;color:#697386;line-height:1.5}
+.draftrow>span:first-child small{overflow-wrap:anywhere}
+.draftmeta{display:grid;gap:5px;text-align:right;white-space:nowrap}
