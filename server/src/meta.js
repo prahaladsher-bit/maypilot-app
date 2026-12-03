@@ -57,6 +57,34 @@ export function registerMetaRoutes(app, { query, requireAuth, encryptSecret }) {
     } catch (e) { next(e); }
   });
 
+  // Meta webhook verification and signed event intake. Subscribe only to the
+  // fields enabled for this app in Meta Developer Dashboard.
+  app.get('/api/v1/webhooks/meta', (req, res) => {
+    const mode = req.query['hub.mode'];
+    const challenge = req.query['hub.challenge'];
+    const verifyToken = String(process.env.META_WEBHOOK_VERIFY_TOKEN || '');
+    if (mode === 'subscribe' && verifyToken && req.query['hub.verify_token'] === verifyToken) {
+      return res.status(200).send(String(challenge || ''));
+    }
+    return res.sendStatus(403);
+  });
+  app.post('/api/v1/webhooks/meta', async (req, res) => {
+    const secret = String(process.env.META_APP_SECRET || '');
+    const signature = String(req.get('x-hub-signature-256') || '');
+    if (!secret || !signature.startsWith('sha256=')) return res.sendStatus(401);
+    const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(req.rawBody || Buffer.alloc(0)).digest('hex');
+    const a = Buffer.from(signature), b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.sendStatus(401);
+    try {
+      await query("INSERT INTO audit_logs(action,target_type,target_id,metadata) VALUES('meta.webhook.received','meta_app','meta',$1)",
+        [JSON.stringify({object:req.body?.object || null,entryCount:Array.isArray(req.body?.entry)?req.body.entry.length:0})]);
+      return res.sendStatus(200);
+    } catch (e) {
+      console.error('Meta webhook intake failed:', e.message);
+      return res.sendStatus(500);
+    }
+  });
+
   app.get('/api/v1/social/meta/callback', async (req, res, next) => {
     try {
       const { code, state, error: oauthError, error_description: errorDescription } = req.query || {};
@@ -75,7 +103,18 @@ export function registerMetaRoutes(app, { query, requireAuth, encryptSecret }) {
       const tokenParams = new URLSearchParams({client_id:appId,client_secret:appSecret,redirect_uri:uri,code:String(code)});
       const token = await metaFetch(graph() + '/oauth/access_token?' + tokenParams.toString());
       if (!token.access_token) throw new Error('Meta did not return an access token');
-      const pages = await metaFetch(graph() + '/me/accounts?fields=id,name,access_token,instagram_business_account{id,username}&limit=100&access_token=' + encodeURIComponent(token.access_token));
+      // Exchange the short-lived user token for Meta's long-lived user token (normally ~60 days).
+      // Page access tokens obtained from this long-lived token are returned with their own
+      // expiry semantics; do not copy the short-lived user's expires_in onto Page tokens.
+      const longParams = new URLSearchParams({
+        grant_type: 'fb_exchange_token',
+        client_id: appId,
+        client_secret: appSecret,
+        fb_exchange_token: token.access_token
+      });
+      const longToken = await metaFetch(graph() + '/oauth/access_token?' + longParams.toString());
+      if (!longToken.access_token) throw new Error('Meta did not return a long-lived user access token');
+      const pages = await metaFetch(graph() + '/me/accounts?fields=id,name,access_token,instagram_business_account{id,username}&limit=100&access_token=' + encodeURIComponent(longToken.access_token));
       let savedFacebook = 0, savedInstagram = 0;
       for (const page of pages.data || []) {
         if (!page.id || !page.access_token) continue;
@@ -84,7 +123,7 @@ export function registerMetaRoutes(app, { query, requireAuth, encryptSecret }) {
           [rows[0].workspace_id,String(page.id),String(page.name || 'Facebook Page')]
         );
         await query("INSERT INTO social_oauth_credentials(social_account_id,access_token_ciphertext,token_expires_at,granted_scopes,provider_app_id,credential_status,last_verified_at) VALUES($1,$2,$3,$4,$5,'active',now()) ON CONFLICT(social_account_id) DO UPDATE SET access_token_ciphertext=EXCLUDED.access_token_ciphertext,token_expires_at=EXCLUDED.token_expires_at,granted_scopes=EXCLUDED.granted_scopes,provider_app_id=EXCLUDED.provider_app_id,credential_status='active',last_verified_at=now(),updated_at=now()",
-          [fb.rows[0].id,encryptSecret(page.access_token),token.expires_in?new Date(Date.now()+Number(token.expires_in)*1000):null,String(token.scope||'').split(',').filter(Boolean),appId]);
+          [fb.rows[0].id,encryptSecret(page.access_token),null,String(longToken.scope||token.scope||'').split(',').filter(Boolean),appId]);
         savedFacebook++;
         const ig = page.instagram_business_account;
         if (ig?.id) {
