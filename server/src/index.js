@@ -14,6 +14,7 @@ import { encryptSecret, decryptSecret } from './security.js';
 import { verifyTelegram } from './telegram.js';
 import { generateTelegramCaption } from './ai.js';
 import { publishQueue, publishJobOptions } from './queue.js';
+import { registerMetaRoutes } from './meta.js';
 
 if(!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) throw new Error('SESSION_SECRET must be at least 32 characters');
 const redisClient=createClient({url:process.env.REDIS_URL || 'redis://127.0.0.1:6379'});
@@ -42,6 +43,7 @@ app.use((req,res,next)=>{
  if(!req.session?.csrfToken || req.get('x-csrf-token')!==req.session.csrfToken)return res.status(403).json({ok:false,error:{code:'CSRF_INVALID',message:'Refresh the page and retry'}});
  next();
 });
+registerMetaRoutes(app,{query,requireAuth,encryptSecret});
 const loginLimiter=rateLimit({windowMs:60000,max:5,standardHeaders:true,legacyHeaders:false});
 const ok=(res,data,status=200)=>res.status(status).json({ok:true,data});
 const fail=(res,status,code,message)=>res.status(status).json({ok:false,error:{code,message}});
