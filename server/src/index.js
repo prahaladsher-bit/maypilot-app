@@ -269,7 +269,8 @@ app.post('/api/v1/content/generate',requireAuth,async(req,res,next)=>{
   const generated=await generateTelegramCaption({workspace:w[0],brand:b[0],brief});
   if(req.aborted||res.destroyed)return;
   const item=await query('INSERT INTO content_items(workspace_id,brief,status,created_by) VALUES($1,$2,\'awaiting_approval\',$3) RETURNING id',[workspaceId,brief,req.user.id]);
-  const payload=platform==='instagram'?{image_url:imageUrl}:platform==='telegram'&&photoFileId?{photo_file_id:photoFileId}:{};\n  const variant=await query('INSERT INTO content_variants(content_item_id,platform,caption,format,payload_json) VALUES($1,$2,$3,$4,$5) RETURNING id',[item.rows[0].id,platform,generated.caption,platform==='instagram'?'photo':photoFileId?'photo':'text',JSON.stringify(payload)]);
+  const payload=platform==='instagram'?{image_url:imageUrl}:platform==='telegram'&&photoFileId?{photo_file_id:photoFileId}:{};
+  const variant=await query('INSERT INTO content_variants(content_item_id,platform,caption,format,payload_json) VALUES($1,$2,$3,$4,$5) RETURNING id',[item.rows[0].id,platform,generated.caption,platform==='instagram'?'photo':photoFileId?'photo':'text',JSON.stringify(payload)]);
   await query('INSERT INTO content_versions(content_variant_id,version_no,caption,edited_by) VALUES($1,1,$2,$3)',[variant.rows[0].id,generated.caption,req.user.id]);
   ok(res,{contentItemId:item.rows[0].id,variantId:variant.rows[0].id,versionNo:1,caption:generated.caption,model:generated.model},201);
  }catch(e){next(e);}
