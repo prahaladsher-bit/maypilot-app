@@ -20,6 +20,10 @@ services:
       # Supabase Postgres requires SSL (db.js and migrate.js both honour this).
       - key: DATABASE_SSL
         value: "true"
+      # Supabase session pooler may present a self-signed chain; keep SSL enabled
+      # while allowing that pooler certificate. Set true only if using a verified CA chain.
+      - key: DATABASE_SSL_REJECT_UNAUTHORIZED
+        value: "false"
       # Supabase project > Settings > Database > Connection string, SESSION
       # POOLER (IPv4, port 6543) — NOT the direct connection (IPv6-only).
       - key: DATABASE_URL
