@@ -26,11 +26,12 @@ MAYPILOT is the parent SaaS platform. SocialPilot AI is the first customer-facin
 - Organization-level tenant isolation and SocialPilot AI entitlement checks on workspace/content routes
 
 ## Platform truth / publishing policy
-- Telegram is the only connector implemented in this MVP. It must pass real test-channel acceptance before being described as production-ready.
-- Instagram, Facebook Pages, YouTube, LinkedIn, X, Threads, Pinterest and Google Business Profile are listed as future official-API integrations. Each requires its own OAuth, permissions, quota and/or app review. None is enabled for publishing in this MVP.
+- Telegram connector is implemented; it must pass real test-channel acceptance before being described as production-ready.
+- Facebook Pages and Instagram OAuth, webhook intake and feed publishing code are implemented on this feature branch, but are not yet verified or enabled for production. Real test-account acceptance and applicable Meta app review are still required.
+- YouTube, LinkedIn, X, Threads, Pinterest and Google Business Profile remain future official-API integrations.
 - WhatsApp Business is messaging-only here, not a general feed scheduler.
 - Snapchat, Reddit, ShareChat and Moj require access/approval or partner feasibility confirmation. They are not enabled.
-- There is no simulated publishing route in the application. `published` is written only by the Telegram worker after Telegram returns a successful API response and a message ID. Ambiguous network outcomes are marked `ambiguous` and are not blindly retried.
+- There is no simulated publishing route. A job is marked `published` only after the selected provider returns a successful external post ID. Ambiguous network outcomes are marked `ambiguous` and are not blindly retried.
 
 ## Stack
 - Node.js 20+ / Express
