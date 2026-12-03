@@ -38,7 +38,7 @@ app.use(session({name:'maypilot.sid',store:new RedisStore({client:redisClient,pr
 app.get('/api/v1/auth/csrf',(req,res)=>{req.session.csrfToken ||= crypto.randomBytes(32).toString('hex');ok(res,{csrfToken:req.session.csrfToken});});
 app.use((req,res,next)=>{
  const safe=['GET','HEAD','OPTIONS'].includes(req.method);
- const exempt=req.path==='/api/v1/auth/login'||req.path==='/api/v1/auth/csrf';
+ const exempt=req.path==='/api/v1/auth/login'||req.path==='/api/v1/auth/csrf'||req.path==='/api/v1/webhooks/meta';
  if(safe||exempt)return next();
  if(!req.session?.csrfToken || req.get('x-csrf-token')!==req.session.csrfToken)return res.status(403).json({ok:false,error:{code:'CSRF_INVALID',message:'Refresh the page and retry'}});
  next();
