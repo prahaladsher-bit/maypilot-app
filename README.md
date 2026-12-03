@@ -18,7 +18,9 @@ MAYPILOT is the parent SaaS platform. SocialPilot AI is the first customer-facin
 - Platform readiness catalogue that distinguishes planned API integrations from partner-only access and WhatsApp messaging-only use
 - MAYPILOT Super Admin console: customer creation/suspension, product entitlements, platform connection gates, publishing controls, global pause and audit trail
 - Commercial foundations: configurable plan catalogue, subscriptions, payment transactions, invoices and payment-webhook deduplication tables
-- OAuth foundations for future provider-specific account connections; no unapproved provider is falsely marked live
+- Meta Facebook Login OAuth foundation for Page discovery and linked Instagram professional-account discovery; short-lived user tokens are exchanged for long-lived user tokens before Page-token retrieval, with encrypted credentials at rest
+- Meta webhook verification/intake endpoint for signed event notifications; event-specific subscriptions must be configured in Meta Dashboard
+- Meta connector remains feature-branch-only and is not enabled for customer connections or publishing until UI, publish worker, app permissions, review and acceptance tests pass
 - Help Desk tenant-link and SSO bridge schema; live PHP Help Desk remains untouched
 - Organization-level tenant isolation and SocialPilot AI entitlement checks on workspace/content routes
 
@@ -57,6 +59,25 @@ MAYPILOT is the parent SaaS platform. SocialPilot AI is the first customer-facin
 - Migration 004 adds plans, subscriptions, payment transactions, invoices, webhook event deduplication, generic OAuth credential/state storage, Help Desk tenant mapping/SSO bridge, product feature flags and support-access audit.
 - These are database foundations, not completed Razorpay/Stripe OAuth or Help Desk SSO integrations. Those require provider credentials, webhook secrets and staging access.
 - Read `MAYPILOT-ONE-DELIVERY-SCOPE.md` for the consolidated build boundary and external dependencies.
+
+
+## Meta (Facebook Pages + Instagram) connector — feature branch only
+
+The in-progress connector lives on `feature/meta-facebook-instagram-oauth`; it is not merged or deployed. Configure these server-only Render environment variables when the code is ready for staging:
+
+- `META_APP_ID`: MAYPILOT Meta App ID.
+- `META_APP_SECRET`: Meta App Secret. Keep it only in Render secrets; never commit it or paste it into chat.
+- `META_GRAPH_API_VERSION`: a currently supported Meta Graph API version, e.g. replace `vXX.0` with the version selected for the app.
+- `META_REDIRECT_URI`: `https://maypilot-api.onrender.com/api/v1/social/meta/callback`
+- `META_LOGIN_CONFIG_ID`: optional Facebook Login for Business configuration ID, if the selected login configuration requires it.
+- `META_WEBHOOK_VERIFY_TOKEN`: a private random string that must exactly match the token entered in Meta Webhooks configuration.
+
+Add this exact OAuth Redirect URI in the Meta app's Facebook Login / Valid OAuth Redirect URIs:
+`https://maypilot-api.onrender.com/api/v1/social/meta/callback`
+
+The callback exchanges the short-lived user token for a long-lived user token before requesting Page access tokens. Page-token expiry must be checked from Meta's actual response/debug information; do not assume the user's 60-day expiry is the Page token expiry. The webhook endpoint is `GET/POST https://maypilot-api.onrender.com/api/v1/webhooks/meta`; POST requests are verified using `X-Hub-Signature-256`. Add only the webhook fields needed for the enabled Meta use cases.
+
+Organic publishing still requires the separate Facebook Page and Instagram publishing worker, customer Connect UI, account-level verification, and real end-to-end acceptance tests. Do not enable platform connection/publishing gates or deploy this feature until those are complete. The Instagram API requires an eligible professional account linked to a Facebook Page for this Facebook Login route.
 
 ## Verification state
 - Backend JavaScript syntax is checked during packaging.
