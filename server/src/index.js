@@ -15,6 +15,7 @@ import { verifyTelegram } from './telegram.js';
 import { generateTelegramCaption } from './ai.js';
 import { publishQueue, publishJobOptions } from './queue.js';
 import { registerMetaRoutes } from './meta.js';
+import { registerLinkedInRoutes } from './linkedin.js';
 
 if(!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) throw new Error('SESSION_SECRET must be at least 32 characters');
 const redisClient=createClient({url:process.env.REDIS_URL || 'redis://127.0.0.1:6379'});
@@ -44,6 +45,7 @@ app.use((req,res,next)=>{
  next();
 });
 registerMetaRoutes(app,{query,requireAuth,encryptSecret});
+registerLinkedInRoutes(app,{query,requireAuth,encryptSecret});
 const loginLimiter=rateLimit({windowMs:60000,max:5,standardHeaders:true,legacyHeaders:false});
 const ok=(res,data,status=200)=>res.status(status).json({ok:true,data});
 const fail=(res,status,code,message)=>res.status(status).json({ok:false,error:{code,message}});
@@ -119,7 +121,7 @@ app.put('/api/v1/admin/platform-controls/:platform',requireAuth,requireSuperAdmi
  try{const {customerConnectEnabled=false,publishingEnabled=false,adminNote=null}=req.body||{};
   const {rows}=await query('SELECT integration_status FROM platform_registry WHERE platform=$1',[req.params.platform]);if(!rows[0])return fail(res,404,'NOT_FOUND','Platform not found');
   const platform=req.params.platform;
-  if(publishingEnabled && !['telegram','facebook','instagram'].includes(platform))return fail(res,409,'VALIDATION_ERROR','This platform connector is not implemented in the current release');
+  if(publishingEnabled && !['telegram','facebook','instagram','linkedin'].includes(platform))return fail(res,409,'VALIDATION_ERROR','This platform connector is not implemented in the current release');
   if(publishingEnabled && rows[0].integration_status!=='connector_verified')return fail(res,409,'VALIDATION_ERROR','Publishing cannot be enabled until the connector is verified');
   const result=await query(`INSERT INTO platform_controls(platform,customer_connect_enabled,publishing_enabled,admin_note,updated_by) VALUES($1,$2,$3,$4,$5)
    ON CONFLICT(platform) DO UPDATE SET customer_connect_enabled=EXCLUDED.customer_connect_enabled,publishing_enabled=EXCLUDED.publishing_enabled,admin_note=EXCLUDED.admin_note,updated_by=EXCLUDED.updated_by,updated_at=now() RETURNING *`,[req.params.platform,!!customerConnectEnabled,!!publishingEnabled,adminNote,req.user.id]);
@@ -130,7 +132,7 @@ app.post('/api/v1/admin/platforms/:platform/verify',requireAuth,requireSuperAdmi
  try{
   const {socialAccountId,acceptanceNote}=req.body||{};
   const platform=req.params.platform;
-  if(!['telegram','facebook','instagram'].includes(platform))return fail(res,409,'VALIDATION_ERROR','This platform cannot be verified in the current release');
+  if(!['telegram','facebook','instagram','linkedin'].includes(platform))return fail(res,409,'VALIDATION_ERROR','This platform cannot be verified in the current release');
   if(!socialAccountId)return fail(res,400,'VALIDATION_ERROR','socialAccountId is required');
   if(platform==='telegram'){
    const {rows:proof}=await query(`SELECT id,metadata FROM audit_logs WHERE action='telegram.acceptance_test' AND target_type='social_account' AND target_id=$1 AND created_at>now()-interval '24 hours' AND metadata->>'passed'='5' AND metadata->>'total'='5' ORDER BY created_at DESC LIMIT 1`,[socialAccountId]);
@@ -279,7 +281,7 @@ app.post('/api/v1/social/telegram/:workspaceId/test',requireAuth,async(req,res,n
 });
 
 app.post('/api/v1/content/generate',requireAuth,async(req,res,next)=>{
- try{const {workspaceId,brief,photoFileId,platform='telegram',imageUrl}=req.body||{};if(!['telegram','facebook','instagram'].includes(platform))return fail(res,400,'VALIDATION_ERROR','Unsupported platform');if(platform==='instagram'&&(!imageUrl||!/^https:\/\//i.test(imageUrl)))return fail(res,400,'VALIDATION_ERROR','Instagram publishing requires a public HTTPS image URL');if(!workspaceId||!brief?.trim())return fail(res,400,'VALIDATION_ERROR','workspaceId and brief required');
+ try{const {workspaceId,brief,photoFileId,platform='telegram',imageUrl}=req.body||{};if(!['telegram','facebook','instagram','linkedin'].includes(platform))return fail(res,400,'VALIDATION_ERROR','Unsupported platform');if(platform==='instagram'&&(!imageUrl||!/^https:\/\//i.test(imageUrl)))return fail(res,400,'VALIDATION_ERROR','Instagram publishing requires a public HTTPS image URL');if(!workspaceId||!brief?.trim())return fail(res,400,'VALIDATION_ERROR','workspaceId and brief required');
   const {rows:w}=await query(`SELECT ws.*,o.id organization_id FROM workspaces ws JOIN organizations o ON o.id=ws.organization_id JOIN workspace_members m ON m.workspace_id=ws.id JOIN organization_entitlements oe ON oe.organization_id=o.id AND oe.product='socialpilot_ai' AND oe.enabled=true WHERE ws.id=$1 AND m.user_id=$2 AND m.status='active' AND o.status='active'`,[workspaceId,req.user.id]);if(!w[0])return fail(res,403,'FORBIDDEN','Workspace access denied');
   const {rows:b}=await query('SELECT * FROM brands WHERE workspace_id=$1',[workspaceId]);if(!b[0]?.name)return fail(res,400,'VALIDATION_ERROR','Complete Brand Kit first');
   const generated=await generateTelegramCaption({workspace:w[0],brand:b[0],brief});

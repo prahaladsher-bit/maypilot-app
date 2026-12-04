@@ -22,13 +22,15 @@ MAYPILOT is the parent SaaS platform. SocialPilot AI is the first customer-facin
 - Meta webhook GET verification and POST signature validation/intake; event-specific subscriptions must be configured in Meta Dashboard
 - Facebook Page feed publishing and Instagram image-feed publishing through the official Graph API worker; Instagram requires a public HTTPS image URL and caption <= 2,200 characters
 - Meta client connection page and platform-aware composer; Meta connection/publishing gates remain off until admin enables them and real acceptance tests/app review pass
+- LinkedIn OAuth (OpenID Connect + w_member_social), member profile discovery, encrypted token storage and REST Posts API text publishing; LinkedIn connection/publishing gates remain off until admin enables them and real acceptance tests pass
 - Help Desk tenant-link and SSO bridge schema; live PHP Help Desk remains untouched
 - Organization-level tenant isolation and SocialPilot AI entitlement checks on workspace/content routes
 
 ## Platform truth / publishing policy
 - Telegram connector is implemented; it must pass real test-channel acceptance before being described as production-ready.
 - Facebook Pages and Instagram OAuth, webhook intake and feed publishing code are implemented on this feature branch, but are not yet verified or enabled for production. Real test-account acceptance and applicable Meta app review are still required.
-- YouTube, LinkedIn, X, Threads, Pinterest and Google Business Profile remain future official-API integrations.
+- LinkedIn OAuth and REST Posts API text publishing code are implemented, but are not yet verified or enabled for production. Real member-account acceptance is still required. Access tokens last 60 days; a refresh token (365 days) is stored when LinkedIn returns one, otherwise the member must reconnect.
+- YouTube, X, Threads, Pinterest and Google Business Profile remain future official-API integrations.
 - WhatsApp Business is messaging-only here, not a general feed scheduler.
 - Snapchat, Reddit, ShareChat and Moj require access/approval or partner feasibility confirmation. They are not enabled.
 - There is no simulated publishing route. A job is marked `published` only after the selected provider returns a successful external post ID. Ambiguous network outcomes are marked `ambiguous` and are not blindly retried.
@@ -45,7 +47,7 @@ MAYPILOT is the parent SaaS platform. SocialPilot AI is the first customer-facin
 1. Install Node.js 20+, PostgreSQL 15+ and Redis 7+. Docker Desktop can be used for PostgreSQL and Redis.
 2. Copy `server/.env.example` to `server/.env`. Set a long random `SESSION_SECRET`, a base64 32-byte `TOKEN_ENCRYPTION_KEY`, `ADMIN_EMAIL`, a strong `ADMIN_PASSWORD`, and `GEMINI_API_KEY`. Do not paste secrets into chat.
 3. Create an empty PostgreSQL database named `maypilot_socialpilot`.
-4. Run all SQL migrations in `server/migrations` in filename order (`001_` through the latest `008_` migration). The API migration script applies unapplied migrations in order.
+4. Run all SQL migrations in `server/migrations` in filename order (`001_` through the latest `009_` migration). The API migration script applies unapplied migrations in order.
 5. In `server/`, run `npm install`, then `npm run migrate`, then `npm run seed-admin`. (The migration runner applies numbered SQL files in order and records them in `schema_migrations`.) This provisions the configured account as `super_admin`; do not share its password. Start the API with `npm run dev` and the worker in a second terminal with `npm run worker`.
 6. In `client/`, run `npm install` and `npm run dev`. Open the Vite URL shown in the terminal.
 
@@ -101,3 +103,19 @@ Register this exact Valid OAuth Redirect URI in the Meta app: `https://api.maypi
 The callback exchanges the authorization code for a short-lived user token, exchanges that for a long-lived user token, then retrieves Page tokens and linked Instagram professional accounts. Page tokens are encrypted at rest; they are not guaranteed permanent and can be revoked or invalidated. Reconnect when a credential is revoked.
 
 Facebook Page publishing uses `/feed` text posts. Instagram image-feed publishing uses `/media` then `/media_publish` and requires a public HTTPS image URL. A job is marked published only after Meta returns a confirmed post/media ID. Meta webhook events are signature-verified and stored for later event-specific processing.
+
+## LinkedIn connector
+
+Set server-only Render API environment variables: `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET`, `LINKEDIN_REDIRECT_URI`, and `LINKEDIN_API_VERSION` (a dated YYYYMM version from the LinkedIn Marketing API versioning page; `202611` was the latest confirmed version, November 2026). Never expose the Client Secret or access tokens in Vite/client variables or commit their values.
+
+In the LinkedIn Developer Portal, create an app (or use the MAYPILOT app) and enable these two products:
+
+- `Sign In with LinkedIn using OpenID Connect` — grants the `openid`, `profile` and `email` scopes.
+- `Share on LinkedIn` — grants the `w_member_social` scope for posting on behalf of the member.
+
+Register this exact Authorized redirect URL in the app's Auth settings:
+`https://api.maypilot.com/api/v1/social/linkedin/callback`
+
+The callback exchanges the authorization code for an access token (60 days) and, when LinkedIn returns one, a refresh token (365 days); both are encrypted at rest. It then fetches the member profile from `GET https://api.linkedin.com/v2/userinfo` and stores the member as `urn:li:person:{sub}`. Access tokens are not permanent: when one expires, the member must reconnect (the publishing worker marks such jobs `needs_reauth`). Refresh-token availability depends on the app's approval status; reconnecting is the fallback.
+
+LinkedIn member text publishing uses the REST Posts API (`POST https://api.linkedin.com/rest/posts`, headers `Linkedin-Version: {YYYYMM}` and `X-Restli-Protocol-Version: 2.0.0`), text-only, 3,000 characters maximum. A job is marked published only after LinkedIn returns HTTP 201 and the post URN in the `x-restli-id` response header. Do not enable the LinkedIn connection/publishing gates until a real member-account connect + publish + delete acceptance test passes.
