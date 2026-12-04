@@ -34,3 +34,45 @@
 .draftrow small{font-size:10px;color:#697386;line-height:1.5}
 .draftrow>span:first-child small{overflow-wrap:anywhere}
 .draftmeta{display:grid;gap:5px;text-align:right;white-space:nowrap}
+
+
+/* Dashboard redesign — SocialPilot AI demo parity (Dec 2026) */
+.aibadge{margin-left:auto;background:rgba(255,255,255,.22);color:#fff;font-size:8px;font-weight:800;padding:3px 6px;border-radius:20px;letter-spacing:.5px;flex-shrink:0}
+.navitem.active .aibadge{background:#6558f5;color:#fff}
+.dashhead{align-items:flex-start}
+.dashactions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.daterange{display:inline-flex;align-items:center;gap:7px;background:#fff;border:1px solid #d5dae6;border-radius:9px;padding:10px 13px;font-size:11px;color:#141b34;box-shadow:0 4px 14px rgba(20,27,52,.05);white-space:nowrap}
+.kpi-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:13px;margin:0 0 17px}
+.kpi{display:flex;gap:13px;align-items:flex-start;background:#fff;border:1px solid #e8eaf2;border-radius:13px;padding:18px;box-shadow:0 10px 30px rgba(20,27,52,.05)}
+.kpi-ic{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;flex-shrink:0}
+.kpi.amber{border-top:3px solid #f59e0b}.kpi.amber .kpi-ic{background:#fef3e2;color:#d97706}
+.kpi.violet{border-top:3px solid #6558f5}.kpi.violet .kpi-ic{background:#efedfe;color:#6558f5}
+.kpi.teal{border-top:3px solid #12b5a5}.kpi.teal .kpi-ic{background:#e6f8f5;color:#0e9f8a}
+.kpi.pink{border-top:3px solid #f43f5e}.kpi.pink .kpi-ic{background:#fdecef;color:#e11d48}
+.kpi span{color:#5a6478;font-size:11px}
+.kpi b{display:block;font:700 25px 'Poppins',sans-serif;margin:5px 0 2px;color:#141b34}
+.kpi small{font-size:10px;color:#8a93a6}
+.accounts-panel{margin-bottom:17px}
+.textlink{border:0;background:none;color:#6558f5;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;padding:0}
+.accounts-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+.account-card{display:flex;flex-direction:column;align-items:center;text-align:center;padding:16px 8px 13px;border:1px solid #e8eaf2;border-radius:12px;background:#fff;cursor:pointer;font:inherit;color:#141b34}
+.account-card:hover{border-color:#c7c2f7;box-shadow:0 8px 20px rgba(101,88,245,.12)}
+.acct-ic{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;font-weight:800;font-size:17px;margin-bottom:7px}
+.acct-meta b{display:block;font-size:12px;color:#141b34}
+.acct-meta small{display:block;font-size:10px;color:#5a6478;margin-top:3px}
+.acct-status{font-size:10px;font-weight:700;margin-top:7px}
+.acct-status.connected{color:#0e9f8a}
+.acct-status.notconnected{color:#e11d48}
+.actrow{display:flex;align-items:flex-start;gap:10px;padding:12px 2px;border-bottom:1px solid #edf0f5}
+.actrow:last-child{border-bottom:0}
+.actdot{width:8px;height:8px;border-radius:50%;background:#12b5a5;margin-top:5px;flex-shrink:0}
+.actdot.failed{background:#e11d48}
+.actrow b{display:block;font-size:11px;color:#141b34}
+.actrow small{display:block;color:#5a6478;font-size:10px;margin-top:4px}
+.connectpanel{background:linear-gradient(135deg,#6558f5,#4a3fd4);border-radius:13px;padding:18px;color:#fff;margin-bottom:14px}
+.connectpanel-ic{width:34px;height:34px;border-radius:50%;background:rgba(255,255,255,.18);display:grid;place-items:center;font-size:16px;margin-bottom:11px}
+.connectpanel b{font-size:13px}
+.connectpanel p{font-size:10px;line-height:1.6;color:rgba(255,255,255,.85);margin:7px 0 13px}
+.connectpanel button{width:100%;border:0;border-radius:8px;padding:10px;background:#fff;color:#6558f5;font-size:11px;font-weight:700;cursor:pointer}
+@media(max-width:1100px){.accounts-grid{grid-template-columns:repeat(3,1fr)}.kpi-grid{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:680px){.accounts-grid{grid-template-columns:repeat(2,1fr)}.dashactions{width:100%}}
