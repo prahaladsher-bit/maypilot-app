@@ -9,6 +9,7 @@
     "start:api": "node src/index.js",
     "worker": "node src/worker.js",
     "seed-admin": "node src/seed-admin.js",
+    "reset-admin-password": "node src/reset-admin-password.js",
     "migrate": "node scripts/migrate.js"
   },
   "dependencies": {
