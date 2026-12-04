@@ -68,10 +68,11 @@ services:
     buildCommand: npm ci && npm run build
     staticPublishPath: ./dist
     envVars:
-      # Baked into the JS bundle at build time. fromService host has no
-      # scheme; the client adds https:// automatically.
+      # Baked into the JS bundle at build time. DO NOT use fromService here:
+      # its host baked as the bare service name ("maypilot-api", no domain),
+      # so the app fetched https://maypilot-api and every login failed with
+      # "Failed to fetch" (4 Dec 2026). Literal custom-domain host instead;
+      # the client adds https:// automatically. Keep this in sync with the
+      # live Render dashboard value or a Blueprint sync will break logins.
       - key: VITE_API_URL
-        fromService:
-          type: web
-          name: maypilot-api
-          property: host
+        value: api.maypilot.com
