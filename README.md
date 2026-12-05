@@ -9,7 +9,7 @@ MAYPILOT is the parent SaaS platform. SocialPilot AI is the first customer-facin
 - Admin-provisioned email/password login; no public signup
 - One workspace per account in this MVP
 - Brand Kit (services, audience, tone, Hindi/Hinglish/English)
-- Gemini caption generation; each AI call is recorded in `usage_events`
+- Groq (default when its key is set) / Gemini caption generation; each AI call is recorded in `usage_events`
 - Versioned content edits and approval tied to the exact version
 - Calendar scheduling and BullMQ publishing queue
 - Telegram Bot API connection; bot token encrypted at rest
@@ -40,12 +40,13 @@ MAYPILOT is the parent SaaS platform. SocialPilot AI is the first customer-facin
 - PostgreSQL 15+
 - Redis 7+ / BullMQ
 - React / Vite
-- Google Gemini API
+- Google Gemini API (legacy caption provider)
+- Groq API (caption generation, free tier)
 - Telegram Bot API
 
 ## Local setup (Windows 11 / PowerShell)
 1. Install Node.js 20+, PostgreSQL 15+ and Redis 7+. Docker Desktop can be used for PostgreSQL and Redis.
-2. Copy `server/.env.example` to `server/.env`. Set a long random `SESSION_SECRET`, a base64 32-byte `TOKEN_ENCRYPTION_KEY`, `ADMIN_EMAIL`, a strong `ADMIN_PASSWORD`, and `GEMINI_API_KEY`. Do not paste secrets into chat.
+2. Copy `server/.env.example` to `server/.env`. Set a long random `SESSION_SECRET`, a base64 32-byte `TOKEN_ENCRYPTION_KEY`, `ADMIN_EMAIL`, a strong `ADMIN_PASSWORD`, and `GROQ_API_KEY` (caption generation; Gemini's `GEMINI_API_KEY` is the legacy fallback). Do not paste secrets into chat.
 3. Create an empty PostgreSQL database named `maypilot_socialpilot`.
 4. Run all SQL migrations in `server/migrations` in filename order (`001_` through the latest `009_` migration). The API migration script applies unapplied migrations in order.
 5. In `server/`, run `npm install`, then `npm run migrate`, then `npm run seed-admin`. (The migration runner applies numbered SQL files in order and records them in `schema_migrations`.) This provisions the configured account as `super_admin`; do not share its password. Start the API with `npm run dev` and the worker in a second terminal with `npm run worker`.

@@ -50,6 +50,14 @@ services:
       # Blueprint sync would revert the model.
       - key: GEMINI_MODEL
         value: gemini-3.8-flash
+      # Groq caption generation (free tier, no card). The API auto-selects
+      # Groq once GROQ_API_KEY is set; until then Gemini stays in use.
+      - key: GROQ_API_KEY
+        sync: false
+      # Groq model for caption generation. Free tier: Llama 3.3 70B,
+      # 30 req/min, 1,000 req/day.
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
       # The client origin(s) allowed to call the API with credentials.
       # Comma-separated if more than one.
       - key: APP_ORIGIN
