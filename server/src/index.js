@@ -482,7 +482,7 @@ app.post('/api/v1/billing/webhooks/stripe',async(req,res)=>{
 });
 
 app.use((err,req,res,next)=>{
- if(err?.code==='provider_busy')return res.status(503).json({ok:false,error:{code:'provider_busy',message:'Gemini is temporarily busy. Please try again shortly.'}});
+ if(err?.code==='provider_busy')return res.status(503).json({ok:false,error:{code:'provider_busy',message:`${err.provider==='groq'?'Groq':'Gemini'} is temporarily busy. Please try again shortly.`}});
  console.error(err.message);
  res.status(500).json({ok:false,error:{code:'INTERNAL',message:'Unexpected server error'}});
 });

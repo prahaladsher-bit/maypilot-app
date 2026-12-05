@@ -1,6 +1,12 @@
 import { query } from './db.js';
+import { generateGroqCaption } from './groq.js';
 
 export async function generateTelegramCaption({workspace,brand,brief}) {
+ // Caption provider: explicit AI_PROVIDER wins; otherwise Groq is used when
+ // GROQ_API_KEY is set, else Gemini (legacy). Groq is the default once its
+ // key exists, so the swap needs no code change after the key is added.
+ const requested=(process.env.AI_PROVIDER||'').toLowerCase();
+ if(requested==='groq'||(!requested&&process.env.GROQ_API_KEY)) return generateGroqCaption({workspace,brand,brief});
  if(!process.env.GEMINI_API_KEY) throw new Error('Gemini API key is not configured');
  const modelName=process.env.GEMINI_MODEL || 'gemini-3.8-flash';
  const prompt=`You write accurate Telegram social posts. Use only facts supplied below; never invent prices, discounts, statistics, dates or guarantees.
