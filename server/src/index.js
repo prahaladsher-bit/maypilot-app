@@ -269,7 +269,9 @@ app.post('/api/v1/social/telegram/:workspaceId/test',requireAuth,async(req,res,n
   const bot=await (await import('./telegram.js')).telegramCall(token,'getMe',{});
   checks.push({name:'Bot authentication',passed:!!bot.id});
   const chat=await (await import('./telegram.js')).telegramCall(token,'getChat',{chat_id:chatId});
-  checks.push({name:'Channel/chat access',passed:String(chat.id)===String(chatId)});
+  // getChat returns a numeric id while the stored chatId is the @username, so
+  // accept either form; the publish+delete checks below prove write access anyway.
+  checks.push({name:'Channel/chat access',passed:String(chat.id)===String(chatId)||String(chat.username||'')===String(chatId).replace(/^@/, '')});
   const member=await (await import('./telegram.js')).telegramCall(token,'getChatMember',{chat_id:chatId,user_id:bot.id});
   checks.push({name:'Bot channel membership',passed:['administrator','creator'].includes(member.status)});
   const testMessage=await (await import('./telegram.js')).telegramCall(token,'sendMessage',{chat_id:chatId,text:'MAYPILOT connector verification test — this message will be removed automatically.'});
