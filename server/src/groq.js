@@ -2,7 +2,7 @@ import { query } from './db.js';
 
 export async function generateGroqCaption({workspace,brand,brief}) {
  if(!process.env.GROQ_API_KEY) throw new Error('Groq API key is not configured');
- const modelName=process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
+ const modelName=process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
  const prompt=`You write accurate Telegram social posts. Use only facts supplied below; never invent prices, discounts, statistics, dates or guarantees.
 Language: ${brand.language}
 Brand: ${brand.name}
