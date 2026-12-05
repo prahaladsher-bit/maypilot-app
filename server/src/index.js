@@ -260,8 +260,10 @@ app.post('/api/v1/social/telegram/:workspaceId/test',requireAuth,async(req,res,n
    WHERE sa.workspace_id=$1 AND sa.platform='telegram' AND sa.status='active'`,[req.params.workspaceId,req.user.id]);
   if(!rows[0])return fail(res,404,'TELEGRAM_NOT_CONNECTED','Connect a Telegram bot before running the test');
   if(!['owner','admin'].includes(rows[0].role))return fail(res,403,'FORBIDDEN','Workspace owner/admin required');
-  const {rows:control}=await query("SELECT publishing_enabled FROM platform_controls WHERE platform='telegram'");
-  if(!control[0]?.publishing_enabled)return fail(res,403,'PUBLISHING_DISABLED','Telegram publishing is disabled by MAYPILOT administrator');
+  // NOTE: no publishing_enabled gate here on purpose. This test only sends one
+  // clearly-marked message and deletes it in the same call, so it cannot publish
+  // user content. Requiring publishing ON would deadlock: verify needs this 5/5
+  // proof, and enabling publishing needs verify.
   const token=decryptSecret(rows[0].encrypted_bot_token),chatId=rows[0].external_account_id;
   const checks=[];
   const bot=await (await import('./telegram.js')).telegramCall(token,'getMe',{});
