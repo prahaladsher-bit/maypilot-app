@@ -1,7 +1,9 @@
 name: Validate MAYPILOT
 on:
   push:
-    branches: ["main", "chatgpt/**", "feature/**"]
+    # Validate every branch push: a code change on an unlisted branch (e.g. docs/**)
+    # previously merged with no checks at all.
+    branches: ["**"]
   pull_request:
     branches: ["main"]
 jobs:
