@@ -16,6 +16,10 @@ import { generateTelegramCaption } from './ai.js';
 import { publishQueue, publishJobOptions } from './queue.js';
 import { registerMetaRoutes } from './meta.js';
 import { registerLinkedInRoutes } from './linkedin.js';
+import { registerYouTubeRoutes } from './youtube.js';
+import { registerThreadsRoutes } from './threads.js';
+import { registerPinterestRoutes } from './pinterest.js';
+import { registerGBPRoutes } from './gbp.js';
 
 if(!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) throw new Error('SESSION_SECRET must be at least 32 characters');
 const redisClient=createClient({url:process.env.REDIS_URL || 'redis://127.0.0.1:6379'});
@@ -46,6 +50,10 @@ app.use((req,res,next)=>{
 });
 registerMetaRoutes(app,{query,requireAuth,encryptSecret});
 registerLinkedInRoutes(app,{query,requireAuth,encryptSecret});
+registerYouTubeRoutes(app,{query,requireAuth,encryptSecret});
+registerThreadsRoutes(app,{query,requireAuth,encryptSecret});
+registerPinterestRoutes(app,{query,requireAuth,encryptSecret});
+registerGBPRoutes(app,{query,requireAuth,encryptSecret});
 const loginLimiter=rateLimit({windowMs:60000,max:5,standardHeaders:true,legacyHeaders:false});
 const ok=(res,data,status=200)=>res.status(status).json({ok:true,data});
 const fail=(res,status,code,message)=>res.status(status).json({ok:false,error:{code,message}});
@@ -121,7 +129,7 @@ app.put('/api/v1/admin/platform-controls/:platform',requireAuth,requireSuperAdmi
  try{const {customerConnectEnabled=false,publishingEnabled=false,adminNote=null}=req.body||{};
   const {rows}=await query('SELECT integration_status FROM platform_registry WHERE platform=$1',[req.params.platform]);if(!rows[0])return fail(res,404,'NOT_FOUND','Platform not found');
   const platform=req.params.platform;
-  if(publishingEnabled && !['telegram','facebook','instagram','linkedin'].includes(platform))return fail(res,409,'VALIDATION_ERROR','This platform connector is not implemented in the current release');
+  if(publishingEnabled && !['telegram','facebook','instagram','linkedin','youtube','threads','pinterest','google_business_profile'].includes(platform))return fail(res,409,'VALIDATION_ERROR','This platform connector is not implemented in the current release');
   if(publishingEnabled && rows[0].integration_status!=='connector_verified')return fail(res,409,'VALIDATION_ERROR','Publishing cannot be enabled until the connector is verified');
   const result=await query(`INSERT INTO platform_controls(platform,customer_connect_enabled,publishing_enabled,admin_note,updated_by) VALUES($1,$2,$3,$4,$5)
    ON CONFLICT(platform) DO UPDATE SET customer_connect_enabled=EXCLUDED.customer_connect_enabled,publishing_enabled=EXCLUDED.publishing_enabled,admin_note=EXCLUDED.admin_note,updated_by=EXCLUDED.updated_by,updated_at=now() RETURNING *`,[req.params.platform,!!customerConnectEnabled,!!publishingEnabled,adminNote,req.user.id]);
@@ -132,7 +140,7 @@ app.post('/api/v1/admin/platforms/:platform/verify',requireAuth,requireSuperAdmi
  try{
   const {socialAccountId,acceptanceNote}=req.body||{};
   const platform=req.params.platform;
-  if(!['telegram','facebook','instagram','linkedin'].includes(platform))return fail(res,409,'VALIDATION_ERROR','This platform cannot be verified in the current release');
+  if(!['telegram','facebook','instagram','linkedin','youtube','threads','pinterest','google_business_profile'].includes(platform))return fail(res,409,'VALIDATION_ERROR','This platform cannot be verified in the current release');
   if(!socialAccountId)return fail(res,400,'VALIDATION_ERROR','socialAccountId is required');
   if(platform==='telegram'){
    const {rows:proof}=await query(`SELECT id,metadata FROM audit_logs WHERE action='telegram.acceptance_test' AND target_type='social_account' AND target_id=$1 AND created_at>now()-interval '24 hours' AND metadata->>'passed'='5' AND metadata->>'total'='5' ORDER BY created_at DESC LIMIT 1`,[socialAccountId]);
@@ -169,7 +177,7 @@ app.get('/api/v1/admin/audit',requireAuth,requireSuperAdmin,async(req,res,next)=
 app.get('/api/v1/platforms',requireAuth,async(req,res,next)=>{
  try{
   const {rows}=await query(`SELECT r.platform,r.display_name,r.integration_status AS status,r.status_label,r.detail,COALESCE(c.customer_connect_enabled,false) AS customer_connect_enabled,COALESCE(c.publishing_enabled,false) AS publishing_enabled
-   FROM platform_registry r LEFT JOIN platform_controls c USING(platform) ORDER BY CASE r.platform WHEN 'telegram' THEN 0 WHEN 'instagram' THEN 1 WHEN 'facebook' THEN 2 WHEN 'youtube' THEN 3 WHEN 'linkedin' THEN 4 WHEN 'x' THEN 5 WHEN 'threads' THEN 6 ELSE 7 END,r.display_name`);
+   FROM platform_registry r LEFT JOIN platform_controls c USING(platform) ORDER BY CASE r.platform WHEN 'telegram' THEN 0 WHEN 'instagram' THEN 1 WHEN 'facebook' THEN 2 WHEN 'youtube' THEN 3 WHEN 'linkedin' THEN 4 WHEN 'x' THEN 5 WHEN 'threads' THEN 6 WHEN 'pinterest' THEN 7 WHEN 'google_business_profile' THEN 8 ELSE 9 END,r.display_name`);
   ok(res,{platforms:rows});
  }catch(e){next(e);}
 });
@@ -285,14 +293,15 @@ app.post('/api/v1/social/telegram/:workspaceId/test',requireAuth,async(req,res,n
 });
 
 app.post('/api/v1/content/generate',requireAuth,async(req,res,next)=>{
- try{const {workspaceId,brief,photoFileId,platform='telegram',imageUrl}=req.body||{};if(!['telegram','facebook','instagram','linkedin'].includes(platform))return fail(res,400,'VALIDATION_ERROR','Unsupported platform');if(platform==='instagram'&&(!imageUrl||!/^https:\/\//i.test(imageUrl)))return fail(res,400,'VALIDATION_ERROR','Instagram publishing requires a public HTTPS image URL');if(!workspaceId||!brief?.trim())return fail(res,400,'VALIDATION_ERROR','workspaceId and brief required');
+ try{const {workspaceId,brief,photoFileId,platform='telegram',imageUrl,videoUrl,boardId}=req.body||{};if(!['telegram','facebook','instagram','linkedin','youtube','threads','pinterest','google_business_profile'].includes(platform))return fail(res,400,'VALIDATION_ERROR','Unsupported platform');if(platform==='instagram'&&(!imageUrl||!/^https:\/\//i.test(imageUrl)))return fail(res,400,'VALIDATION_ERROR','Instagram publishing requires a public HTTPS image URL');if(platform==='youtube'&&(!videoUrl||!/^https:\/\//i.test(videoUrl)))return fail(res,400,'VALIDATION_ERROR','YouTube publishing requires a public HTTPS video URL');if(platform==='pinterest'&&(!imageUrl||!/^https:\/\//i.test(imageUrl)||!String(boardId||'').trim()))return fail(res,400,'VALIDATION_ERROR','Pinterest publishing requires a public HTTPS image URL and a board ID');if(!workspaceId||!brief?.trim())return fail(res,400,'VALIDATION_ERROR','workspaceId and brief required');
   const {rows:w}=await query(`SELECT ws.*,o.id organization_id FROM workspaces ws JOIN organizations o ON o.id=ws.organization_id JOIN workspace_members m ON m.workspace_id=ws.id JOIN organization_entitlements oe ON oe.organization_id=o.id AND oe.product='socialpilot_ai' AND oe.enabled=true WHERE ws.id=$1 AND m.user_id=$2 AND m.status='active' AND o.status='active'`,[workspaceId,req.user.id]);if(!w[0])return fail(res,403,'FORBIDDEN','Workspace access denied');
   const {rows:b}=await query('SELECT * FROM brands WHERE workspace_id=$1',[workspaceId]);if(!b[0]?.name)return fail(res,400,'VALIDATION_ERROR','Complete Brand Kit first');
   const generated=await generateTelegramCaption({workspace:w[0],brand:b[0],brief});
   if(req.aborted||res.destroyed)return;
   const item=await query('INSERT INTO content_items(workspace_id,brief,status,created_by) VALUES($1,$2,\'awaiting_approval\',$3) RETURNING id',[workspaceId,brief,req.user.id]);
-  const payload=platform==='instagram'?{image_url:imageUrl}:platform==='telegram'&&photoFileId?{photo_file_id:photoFileId}:{};
-  const variant=await query('INSERT INTO content_variants(content_item_id,platform,caption,format,payload_json) VALUES($1,$2,$3,$4,$5) RETURNING id',[item.rows[0].id,platform,generated.caption,platform==='instagram'?'photo':photoFileId?'photo':'text',JSON.stringify(payload)]);
+  const payload=platform==='instagram'?{image_url:imageUrl}:platform==='youtube'?{video_url:videoUrl}:platform==='pinterest'?{image_url:imageUrl,board_id:String(boardId).trim()}:platform==='threads'&&imageUrl?{image_url:imageUrl}:platform==='google_business_profile'&&imageUrl?{image_url:imageUrl}:platform==='telegram'&&photoFileId?{photo_file_id:photoFileId}:{};
+  const format=platform==='instagram'||platform==='pinterest'?'photo':platform==='youtube'?'video':(platform==='threads'||platform==='google_business_profile')&&imageUrl?'photo':photoFileId?'photo':'text';
+  const variant=await query('INSERT INTO content_variants(content_item_id,platform,caption,format,payload_json) VALUES($1,$2,$3,$4,$5) RETURNING id',[item.rows[0].id,platform,generated.caption,format,JSON.stringify(payload)]);
   await query('INSERT INTO content_versions(content_variant_id,version_no,caption,edited_by) VALUES($1,1,$2,$3)',[variant.rows[0].id,generated.caption,req.user.id]);
   ok(res,{contentItemId:item.rows[0].id,variantId:variant.rows[0].id,versionNo:1,caption:generated.caption,model:generated.model},201);
  }catch(e){next(e);}

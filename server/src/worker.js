@@ -2,9 +2,13 @@ import 'dotenv/config';
 import { Worker } from 'bullmq';
 import { connection } from './queue.js';
 import { query } from './db.js';
-import { decryptSecret } from './security.js';
+import { encryptSecret, decryptSecret } from './security.js';
 import { telegramCall } from './telegram.js';
 import { publishLinkedIn } from './linkedin.js';
+import { publishYouTube } from './youtube.js';
+import { publishThreads } from './threads.js';
+import { publishPinterest } from './pinterest.js';
+import { publishGBP } from './gbp.js';
 
 const graphVersion=()=>String(process.env.META_GRAPH_API_VERSION||'').trim();
 const graphCall=async(path,token,payload={})=>{
@@ -49,7 +53,7 @@ const worker=new Worker('telegram-publish',async job=>{
  const {rows:gate}=await query('SELECT publishing_enabled FROM platform_controls WHERE platform=$1',[platform]);
  if(!gate[0]?.publishing_enabled){await query("UPDATE publishing_jobs SET status='paused' WHERE id=$1 AND status IN ('scheduled','queued')",[job.data.jobId]);return;}
  const {rows}=await query(`SELECT j.*,c.workspace_id,c.version_no,c.content_variant_id,w.paused,sa.external_account_id,
-  sc.encrypted_bot_token,oc.access_token_ciphertext,v.format,v.payload_json,ver.caption
+  sc.encrypted_bot_token,oc.access_token_ciphertext,oc.refresh_token_ciphertext,v.format,v.payload_json,ver.caption
   FROM publishing_jobs j JOIN calendar_entries c ON c.id=j.calendar_entry_id JOIN workspaces w ON w.id=c.workspace_id
   JOIN content_variants v ON v.id=c.content_variant_id JOIN content_versions ver ON ver.content_variant_id=v.id AND ver.version_no=c.version_no
   JOIN social_accounts sa ON sa.workspace_id=w.id AND sa.platform=j.platform AND sa.status='active'
@@ -63,6 +67,7 @@ const worker=new Worker('telegram-publish',async job=>{
  const attemptNo=r.attempts+1;
  await query("INSERT INTO publish_attempts(publishing_job_id,attempt_no,state) VALUES($1,$2,'started')",[r.id,attemptNo]);
  await query("UPDATE publishing_jobs SET status='publishing',attempts=$2 WHERE id=$1",[r.id,attemptNo]);
+ const googleHelpers={query,encryptSecret,decryptSecret};
  try{
   let externalId;
   if(r.platform==='telegram'){
@@ -75,6 +80,18 @@ const worker=new Worker('telegram-publish',async job=>{
   }else if(r.platform==='linkedin'){
    if(!r.access_token_ciphertext)throw new Error('LinkedIn OAuth credential missing');
    externalId=await publishLinkedIn(r,decryptSecret(r.access_token_ciphertext));
+  }else if(r.platform==='youtube'){
+   if(!r.access_token_ciphertext)throw new Error('YouTube OAuth credential missing');
+   externalId=await publishYouTube(r,decryptSecret(r.access_token_ciphertext),googleHelpers);
+  }else if(r.platform==='threads'){
+   if(!r.access_token_ciphertext)throw new Error('Threads OAuth credential missing');
+   externalId=await publishThreads(r,decryptSecret(r.access_token_ciphertext));
+  }else if(r.platform==='pinterest'){
+   if(!r.access_token_ciphertext)throw new Error('Pinterest OAuth credential missing');
+   externalId=await publishPinterest(r,decryptSecret(r.access_token_ciphertext));
+  }else if(r.platform==='google_business_profile'){
+   if(!r.access_token_ciphertext)throw new Error('Google Business Profile OAuth credential missing');
+   externalId=await publishGBP(r,decryptSecret(r.access_token_ciphertext),googleHelpers);
   }else{
    if(!r.access_token_ciphertext)throw new Error('Meta OAuth credential missing');
    externalId=await publishMeta(r,decryptSecret(r.access_token_ciphertext));
@@ -85,6 +102,10 @@ const worker=new Worker('telegram-publish',async job=>{
   await query('INSERT INTO publishing_logs(publishing_job_id,response_summary,external_post_id) VALUES($1,$2,$3)',[r.id,r.platform+' publish confirmed',externalId]);
   if(r.platform==='facebook'||r.platform==='instagram')await query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES(NULL,'meta.publish.confirmed','publishing_job',$1,$2)",[r.id,JSON.stringify({platform:r.platform,externalPostId:externalId})]);
   if(r.platform==='linkedin')await query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES(NULL,'linkedin.publish.confirmed','publishing_job',$1,$2)",[r.id,JSON.stringify({platform:r.platform,externalPostId:externalId})]);
+  if(r.platform==='youtube')await query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES(NULL,'youtube.publish.confirmed','publishing_job',$1,$2)",[r.id,JSON.stringify({platform:r.platform,externalPostId:externalId})]);
+  if(r.platform==='threads')await query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES(NULL,'threads.publish.confirmed','publishing_job',$1,$2)",[r.id,JSON.stringify({platform:r.platform,externalPostId:externalId})]);
+  if(r.platform==='pinterest')await query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES(NULL,'pinterest.publish.confirmed','publishing_job',$1,$2)",[r.id,JSON.stringify({platform:r.platform,externalPostId:externalId})]);
+  if(r.platform==='google_business_profile')await query("INSERT INTO audit_logs(actor,action,target_type,target_id,metadata) VALUES(NULL,'gbp.publish.confirmed','publishing_job',$1,$2)",[r.id,JSON.stringify({platform:r.platform,externalPostId:externalId})]);
  }catch(e){
   const ambiguous=e.name==='TypeError'||/fetch failed|network|timeout/i.test(e.message);
   await query("UPDATE publish_attempts SET state=$3,finished_at=now() WHERE publishing_job_id=$1 AND attempt_no=$2",[r.id,attemptNo,ambiguous?'ambiguous':'failed']);
