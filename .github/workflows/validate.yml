@@ -29,6 +29,11 @@ jobs:
           node --check src/worker.js
           node --check src/ai.js
           node --check src/groq.js
+          node --check src/google.js
+          node --check src/youtube.js
+          node --check src/threads.js
+          node --check src/pinterest.js
+          node --check src/gbp.js
           node --check scripts/migrate.js
           node --check src/db.js
       - name: Install client dependencies from lockfile
