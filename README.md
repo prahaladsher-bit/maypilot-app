@@ -120,3 +120,54 @@ Register this exact Authorized redirect URL in the app's Auth settings:
 The callback exchanges the authorization code for an access token (60 days) and, when LinkedIn returns one, a refresh token (365 days); both are encrypted at rest. It then fetches the member profile from `GET https://api.linkedin.com/v2/userinfo` and stores the member as `urn:li:person:{sub}`. Access tokens are not permanent: when one expires, the member must reconnect (the publishing worker marks such jobs `needs_reauth`). Refresh-token availability depends on the app's approval status; reconnecting is the fallback.
 
 LinkedIn member text publishing uses the REST Posts API (`POST https://api.linkedin.com/rest/posts`, headers `Linkedin-Version: {YYYYMM}` and `X-Restli-Protocol-Version: 2.0.0`), text-only, 3,000 characters maximum. A job is marked published only after LinkedIn returns HTTP 201 and the post URN in the `x-restli-id` response header. Do not enable the LinkedIn connection/publishing gates until a real member-account connect + publish + delete acceptance test passes.
+## YouTube connector
+
+Set server-only Render API environment variables: `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REDIRECT_URI`, and `YOUTUBE_PRIVACY_STATUS` (default `unlisted`). Never expose the Client Secret or access tokens in Vite/client variables or commit their values.
+
+In Google Cloud, enable the YouTube Data API v3 and create an OAuth client (Web application) with scopes `https://www.googleapis.com/auth/youtube.upload` and `https://www.googleapis.com/auth/youtube.readonly`.
+
+Register this exact Authorized redirect URI in Google Cloud > APIs & Services > Credentials:
+`https://api.maypilot.com/api/v1/social/youtube/callback`
+
+The callback exchanges the authorization code for an access token (1 hour) and a refresh token; both are encrypted at rest. It then fetches the channel from `GET https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true`. Access tokens last 1 hour, so the publishing worker refreshes them automatically via the stored refresh token (see `server/src/google.js`); if the OAuth consent screen is in Testing, refresh tokens expire after 7 days — publish the consent screen before real customer use.
+
+YouTube publishing uses the resumable upload (`POST https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status`, then `PUT` the video bytes to the session URI). A public HTTPS video URL is required — text-only posting does not exist on YouTube. Title ≤ 100 chars, description ≤ 5,000 bytes, `categoryId` `'22'` (People & Blogs). `privacyStatus` defaults to `unlisted` so the acceptance test does not go public; flip to `public` after the test passes. Uploads are free (100 uploads/day bucket since June 2026 — re-confirm in Cloud Console). Do not enable the YouTube connection/publishing gates until a real channel connect + publish + delete acceptance test passes.
+
+## Threads connector
+
+Set server-only Render API environment variables: `THREADS_CLIENT_ID`, `THREADS_CLIENT_SECRET`, and `THREADS_REDIRECT_URI`. Never expose the Client Secret or access tokens in Vite/client variables or commit their values.
+
+In the Meta app MAYPILOT, add the Threads use case (the same app id/secret as the Meta app may be reused) with scopes `threads_basic` and `threads_content_publish`.
+
+Register this exact redirect URI in the Meta app > Threads use case:
+`https://api.maypilot.com/api/v1/social/threads/callback`
+
+The callback exchanges the authorization code for a short-lived token (1 hour), then exchanges it for a long-lived token (60 days); both are encrypted at rest. It then fetches the profile from `GET https://graph.threads.net/v1.0/me`. Access tokens are not auto-refreshed in this MVP: when one expires, the member must reconnect (the publishing worker marks such jobs `needs_reauth`). Tester accounts work without App Review; publishing for other users needs App Review.
+
+Threads publishing is two-step, like Instagram: create a container (`POST https://graph.threads.net/v1.0/{user-id}/threads`, `media_type=TEXT`, `text`), then publish it (`POST https://graph.threads.net/v1.0/{user-id}/threads_publish`, `creation_id`). Images use `media_type=IMAGE` with an `image_url`, polled until `FINISHED` before publishing. Text ≤ 500 chars; 250 API-published posts per rolling 24 hours per profile. Do not enable the Threads connection/publishing gates until a real profile connect + publish + delete acceptance test passes.
+
+## Pinterest connector
+
+Set server-only Render API environment variables: `PINTEREST_CLIENT_ID`, `PINTEREST_CLIENT_SECRET`, and `PINTEREST_REDIRECT_URI`. Never expose the Client Secret or access tokens in Vite/client variables or commit their values.
+
+A Pinterest business account is required to register apps. Create an app with scopes `boards:read`, `boards:write`, `pins:read`, `pins:write`, `user_accounts:read`, and privacy policy URL `https://maypilot.com/privacy-policy`.
+
+Register this exact redirect URI in the app > Redirect URIs:
+`https://api.maypilot.com/api/v1/social/pinterest/callback`
+
+The callback exchanges the authorization code for an access token (30 days) and a refresh token (60-day continuous token); both are encrypted at rest. It then fetches the account from `GET https://api.pinterest.com/v5/user_account` (username is used as the account id). Access tokens are not auto-refreshed in this MVP: when one expires, the member must reconnect (the publishing worker marks such jobs `needs_reauth`).
+
+Pinterest publishing creates a Pin (`POST https://api.pinterest.com/v5/pins`, `{board_id, title, description, media_source:{source_type:'image_url', url}}`). Every Pin needs a board ID — Content Studio asks for it, and the Connect Pinterest page lists the account's boards so the ID can be copied. Title ≤ 100 chars, description ≤ 500 chars. Trial access is free and enough for the acceptance test (pins visible only to their creator); Standard access (public pins) needs a video of the OAuth flow later. Do not enable the Pinterest connection/publishing gates until a real account connect + publish + delete acceptance test passes.
+
+## Google Business Profile connector
+
+Set server-only Render API environment variables: `GBP_CLIENT_ID`, `GBP_CLIENT_SECRET`, and `GBP_REDIRECT_URI`. The same Google OAuth client as YouTube may be reused (same ID/secret). Never expose the Client Secret or access tokens in Vite/client variables or commit their values.
+
+In Google Cloud, create an OAuth client (Web application) with scope `https://www.googleapis.com/auth/business.manage`. GBP API access is NOT automatic: Google reviews every project (the applicant must manage a Business Profile verified and active for 60+ days, with a website listed; apply via the GBP API contact form with the Cloud project number; approval shows as 300 QPM, 0 QPM means not approved; review can take up to ~14 days).
+
+Register this exact Authorized redirect URI in Google Cloud > APIs & Services > Credentials:
+`https://api.maypilot.com/api/v1/social/google_business_profile/callback`
+
+The callback exchanges the authorization code for an access token (1 hour) and a refresh token; both are encrypted at rest. It then discovers accounts (`GET https://mybusinessaccountmanagement.googleapis.com/v1/accounts`) and locations (`GET https://mybusinessbusinessinformation.googleapis.com/v1/accounts/{accountId}/locations`), storing each location as one account. Access tokens last 1 hour, so the publishing worker refreshes them automatically via the stored refresh token (see `server/src/google.js`); the same 7-day Testing-mode refresh caveat as YouTube applies.
+
+GBP publishing creates a STANDARD local post (`POST https://mybusiness.googleapis.com/v4/{locationName}/localPosts`, `{languageCode:'en', summary, topicType:'STANDARD', media:[{mediaFormat:'PHOTO', sourceUrl}]}` — media optional). Summary ≤ 1,500 chars; STANDARD posts stay visible ~7 days. The location must be verified and have Voice of Merchant for posts to appear. Do not enable the GBP connection/publishing gates until a real location connect + publish + delete acceptance test passes.
